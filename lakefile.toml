@@ -1,0 +1,21 @@
+name = "KoreanWordle"
+version = "0.1.0"
+defaultTargets = ["kwordle", "kwordle-web"]
+testDriver = "Tests"
+
+[[lean_lib]]
+name = "KoreanJamo"
+
+[[lean_lib]]
+name = "KoreanWordle"
+
+[[lean_lib]]
+name = "Tests"
+
+[[lean_exe]]
+name = "kwordle"
+root = "Main"
+
+[[lean_exe]]
+name = "kwordle-web"
+root = "WebMain"
