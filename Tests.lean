@@ -70,28 +70,30 @@ private def judge (t : KoreanJamo.Tables) (guess answer : String) : Option Strin
 #guard decomposeStr kordle "까치" == some "ㄱㄱㅏㅊㅣ"
 #guard decomposeStr kordle "밖" == some "ㅂㅏㄱㄱ"
 
-/-! ## 판정 (set 의미론) -/
+/-! ## 판정 (Wordle식 개수 카운팅 의미론) -/
 
 -- 정답 무상, 추측 비상 → oosss (사용자 명세의 예시)
 #guard judge full "비상" "무상" == some "oosss"
 -- 전부 포함이지만 자리가 다 다르면 전부 ball
 #guard compute #['ㅅ', 'ㅏ', 'ㅇ', 'ㅁ', 'ㅜ'] #['ㅁ', 'ㅜ', 'ㅅ', 'ㅏ', 'ㅇ']
     == #[.ball, .ball, .ball, .ball, .ball]
--- 중복 자모: set 의미론에서는 이미 strike로 쓰인 자모도 다른 자리에서 ball
+-- 중복 자모: 정답에 ㅅ·ㅏ가 2개씩이라 strike가 하나씩 소모해도 ball이 남는다
 #guard compute #['ㅅ', 'ㅏ', 'ㅇ', 'ㅅ', 'ㅏ'] #['ㅅ', 'ㅏ', 'ㅅ', 'ㅏ', 'ㅇ']
     == #[.strike, .strike, .ball, .ball, .ball]
-#guard compute #['ㄱ', 'ㄱ'] #['ㄱ', 'ㄴ'] == #[.strike, .ball]
+-- 정답의 ㄱ 1개가 strike로 소모되면 두 번째 ㄱ은 out
+#guard compute #['ㄱ', 'ㄱ'] #['ㄱ', 'ㄴ'] == #[.strike, .out]
 
 /-! ## 판정: 쌍자음·중복 자모
 
 쌍자음은 같은 자모 2개로 분해되므로 추측·정답 어느 쪽에든 같은 자음·모음이
-여러 번 나올 수 있다. set 의미론에서는 각 위치가 독립적으로 판정된다. -/
+여러 번 나올 수 있다. 개수 카운팅 의미론에서는 정답의 각 자모가 strike 우선으로
+한 번씩만 소모되고, 초과분은 out이 된다. -/
 
 -- 쌍자음끼리: 위치가 맞으면 그대로 strike
 #guard judge full "빵" "뽕" == some "ssos"
--- 추측의 쌍자음(ㅅㅅ) vs 정답의 홑자음(ㅅ 1개): set 의미론에서는 둘 다 인정(s+b).
--- Wordle식 개수 카운팅이라면 두 번째 ㅅ은 out — 게임이 그 규칙이면 compute 교체 지점.
-#guard judge full "쌀" "삶" == some "sbbb"
+-- 추측의 쌍자음(ㅅㅅ) vs 정답의 홑자음(ㅅ 1개): 첫 ㅅ이 strike로 소모하므로
+-- 두 번째 ㅅ은 out.
+#guard judge full "쌀" "삶" == some "sobb"
 -- 반대 방향: 홑자음 추측 vs 쌍자음 정답
 #guard judge full "삶" "쌀" == some "sbbo"
 -- 쌍받침 vs 쌍받침 (밖=ㅂㅏㄱㄱ, 볶=ㅂㅗㄱㄱ)
@@ -99,8 +101,8 @@ private def judge (t : KoreanJamo.Tables) (guess answer : String) : Option Strin
 -- 모음도 여러 번 나올 수 있다 (ㅏ 2회)
 #guard judge full "가자" "자가" == some "bsbs"
 #guard judge full "갔다" "앉다" == some "osooss"
--- 같은 자모 3회
-#guard compute #['ㅏ', 'ㅏ', 'ㅏ'] #['ㅏ', 'ㅂ', 'ㅏ'] == #[.strike, .ball, .strike]
+-- 같은 자모 3회: 정답의 ㅏ 2개가 모두 strike로 소모되어 가운데 ㅏ는 out
+#guard compute #['ㅏ', 'ㅏ', 'ㅏ'] #['ㅏ', 'ㅂ', 'ㅏ'] == #[.strike, .out, .strike]
 -- judge는 자모 수가 다른 두 단어를 거부한다 (쌀=4자모, 무상=5자모)
 #guard (judge full "쌀" "무상").isNone
 
@@ -143,10 +145,10 @@ private def dupDict : Array Entry :=
 #guard dupDict.size == 6
 #guard dupDict.all (·.jamo.size == 4)
 
--- 정답이 삶일 때 (쌀=ㅅㅅㅏㄹ, sbbb) 이후 삶만 생존
+-- 정답이 삶일 때 (쌀=ㅅㅅㅏㄹ, sobb) 이후 삶만 생존
 #guard (dupDict.filter fun e =>
     consistentWith #[(#['ㅅ', 'ㅅ', 'ㅏ', 'ㄹ'],
-                      #[.strike, .ball, .ball, .ball])] e.jamo
+                      #[.strike, .out, .ball, .ball])] e.jamo
   ).map (·.word) == #["삶"]
 
 -- 정답이 볶일 때 (밖=ㅂㅏㄱㄱ, soss) 이후 볶만 생존 (같은 쌍받침의 뽕·빵 탈락)
@@ -215,5 +217,12 @@ end ApiTests
 -/
 
 #guard decomposeStr full "떡볶이" == some "ㄷㄷㅓㄱㅂㅗㄱㄱㅇㅣ"
-#guard judge full "짜장" "짜증" == some "ssssbs"
+#guard judge full "짜장" "짜증" == some "ssssos"
 -- 여기부터 자유롭게 추가하세요.
+
+-- 회귀: strike로 소모된 자모(ㅇ·ㅕ)의 다른 자리는 out (정답 열흘, 추측 영멸)
+#guard judge full "영멸" "열흘" == some "ssooos"
+-- 회귀: 실제 게임 기록 4개를 정답 열흘이 전부 재현 → 후보로 생존
+#guard judge full "아버지" "열흘" == some "sooooo"
+#guard judge full "온돌" "열흘" == some "soooos"
+#guard judge full "역술" "열흘" == some "ssooos"

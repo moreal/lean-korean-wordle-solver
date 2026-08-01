@@ -25,17 +25,25 @@ def toChar : Mark → Char
 
 end Mark
 
-/-- set 기반 판정: 위치 i의 추측 자모가 정답의 같은 위치와 같으면 strike,
-정답 어딘가에 있으면 ball, 없으면 out. 게임이 Wordle식 중복 카운팅을 쓴다면
-이 함수만 교체하면 된다. 길이가 달라도 안전하다(`answer[i]?`). -/
+/-- Wordle식 개수 카운팅 판정: 1차로 자리 일치(strike)를 확정해 해당 정답 자모를
+소모하고, 2차로 남은 정답 자모 풀에서 왼쪽부터 ball을 소모한다. 풀에 없으면 out.
+같은 자모가 strike로 모두 소모되면 다른 자리는 out이 된다.
+길이가 달라도 안전하다(`answer[i]?`, `guess[j]?`). -/
 def compute (guess answer : Array Char) : Array Mark := Id.run do
+  -- 1차: strike로 소모되지 않은 정답 자모를 풀로 수집
+  let mut pool : Array Char := #[]
+  for j in [0:answer.size] do
+    if guess[j]? != some answer[j]! then
+      pool := pool.push answer[j]!
+  -- 2차: strike는 그대로, 나머지는 풀에서 소모하며 ball/out
   let mut acc : Array Mark := #[]
   for i in [0:guess.size] do
     let gc := guess[i]!
     if answer[i]? == some gc then
       acc := acc.push .strike
-    else if answer.contains gc then
+    else if pool.contains gc then
       acc := acc.push .ball
+      pool := pool.erase gc
     else
       acc := acc.push .out
   return acc
