@@ -1,3 +1,8 @@
 .lake/
 data/words.txt
 .claude/settings.local.json
+
+# EmitJS 산출물
+out/
+tests/emitjs/build/
+web/emitjs/

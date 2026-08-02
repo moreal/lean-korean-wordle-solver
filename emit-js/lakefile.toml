@@ -1,0 +1,11 @@
+name = "emit-js"
+version = "0.1.0"
+defaultTargets = ["emitjs"]
+
+[[lean_lib]]
+name = "EmitJS"
+
+[[lean_exe]]
+name = "emitjs"
+root = "Main"
+supportInterpreter = true

@@ -12,6 +12,9 @@ name = "KoreanWordle"
 [[lean_lib]]
 name = "Tests"
 
+[[lean_lib]]
+name = "WebJS"
+
 [[lean_exe]]
 name = "kwordle"
 root = "Main"

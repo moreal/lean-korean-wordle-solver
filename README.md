@@ -77,6 +77,22 @@ API는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.le
 `web/index.html`은 매 요청마다 다시 읽으므로 서버 재시작 없이 UI를 수정할 수 있습니다.
 서버는 HTTP 전용이라 공개 배포 시에는 TLS를 처리하는 리버스 프록시 뒤에 두세요.
 
+## EmitJS — 브라우저에서 네이티브 JS로 실행 (실험)
+
+서버 없이 브라우저 안에서 솔버를 돌리는 Lean 4 → JavaScript 백엔드가
+[`emit-js/`](emit-js/README.md)에 있습니다 (설계: [EMIT_JS_PLAN.md](EMIT_JS_PLAN.md)).
+
+```sh
+./scripts/emit-web.sh                    # WebJS.lean → web/emitjs/kwordle-web.mjs
+(cd web && python3 -m http.server 8000)  # → http://localhost:8000/emitjs.html
+```
+
+CLI를 Node로 돌리거나 차등 테스트를 하려면:
+
+```sh
+./scripts/emitjs-difftest.sh   # 인터프리터/네이티브와 stdout 비교 (솔버 e2e 포함)
+```
+
 ## 개발
 
 ```sh
