@@ -49,13 +49,47 @@ def fdeclOverride (n : Name) : Option String :=
   참조하고, 해석 결과가 `__check` 목록에 들어가기 때문이다.
 
 혼합 수 표현(Number/BigInt 하이브리드) 주의: Nat/Int/USize 비교는 `==`/`<`/`<=`가
-수학적 비교라 그대로 쓰고, 단일 표현 타입(uint*/float)은 runtime과 같은 `===`를 쓴다. -/
+수학적 비교라 그대로 쓰고, 단일 표현 타입(uint*/float)은 runtime과 같은 `===`를 쓴다.
+
+**fast path + fallback 꼴**: 흔한 경우만 인라인하고 나머지는 같은 `RT.{sym}` 호출로
+넘기는 항목들이 있다 (산술의 BigInt 경계, 배열의 공유 상태). 이 꼴은 가드만 맞으면
+의미 일치가 자명하므로 — 넘어간 경우는 원래 함수가 그대로 처리한다 — 새 항목도
+이 형태를 우선한다. -/
 def inlineJs? (sym : String) (z : String) (args : Array String) : Option (Array String) :=
   if args.isEmpty then none else
   let a := args[0]!
   let b := fun () => args[1]!
+  let c := fun () => args[2]!
   let one := fun (e : String) => some #[s!"var {z} = {e};"]
+  -- 양쪽이 Number일 때만 `e`, 아니면 런타임 함수로 위임
+  let bothNum := fun (e : String) =>
+    one s!"typeof {a} === \"number\" && typeof {b ()} === \"number\" ? {e} : RT.{sym}({a}, {b ()})"
   match sym, args.size with
+  -- 산술 fast path: 두 피연산자가 Number이고 참 결과가 안전 범위인 흔한 경우.
+  -- 안전 범위 판정 근거는 runtime.js의 동명 함수 주석과 같다.
+  | "lean_nat_add", 2 | "lean_usize_add", 2 =>
+    bothNum s!"{a} + {b ()} <= 9007199254740991 ? {a} + {b ()} : RT.{sym}({a}, {b ()})"
+  | "lean_nat_sub", 2 => bothNum s!"{a} > {b ()} ? {a} - {b ()} : 0"
+  | "lean_usize_sub", 2 =>
+    bothNum s!"{a} >= {b ()} ? {a} - {b ()} : RT.lean_usize_sub({a}, {b ()})"
+  | "lean_usize_of_nat", 1 => one s!"typeof {a} === \"number\" ? {a} : RT.lean_usize_of_nat({a})"
+  -- Array 제자리 갱신 fast path: rc === 1이면 사본 없이 직접 고친다.
+  -- 공유 상태(사본 필요)는 런타임이 맡는다.
+  | "lean_array_push", 2 =>
+    some #[s!"var {z};",
+           s!"if ({a}.rc === 1) \{ {a}.f.push({b ()}); {z} = {a}; } " ++
+             s!"else {z} = RT.lean_array_push({a}, {b ()});"]
+  | "lean_array_fswap", 3 =>
+    some #[s!"var {z};",
+           s!"if ({a}.rc === 1) \{ var {z}__t = {a}.f[{b ()}]; " ++
+             s!"{a}.f[{b ()}] = {a}.f[{c ()}]; {a}.f[{c ()}] = {z}__t; {z} = {a}; } " ++
+             s!"else {z} = RT.lean_array_fswap({a}, {b ()}, {c ()});"]
+  | "lean_array_uset", 3 =>
+    some #[s!"var {z};",
+           s!"if ({a}.rc === 1) \{ var {z}__o = {a}.f[{b ()}]; " ++
+             s!"if (typeof {z}__o === \"object\" && --{z}__o.rc === 0) RT.lean_free({z}__o); " ++
+             s!"{a}.f[{b ()}] = {c ()}; {z} = {a}; } " ++
+             s!"else {z} = RT.lean_array_uset({a}, {b ()}, {c ()});"]
   -- 비교 (하이브리드: 혼합 표현도 옳은 수학적 비교)
   | "lean_nat_dec_eq", 2 | "lean_int_dec_eq", 2 | "lean_usize_dec_eq", 2 =>
     one s!"{a} == {b ()} ? 1 : 0"
