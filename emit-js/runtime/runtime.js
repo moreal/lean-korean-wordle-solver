@@ -965,6 +965,34 @@ export function lean_string_utf8_extract(a, start, stop) {
   return mk_string_with_bytes(utf8_slice_to_str(b, i, jc), b.subarray(i, jc));
 }
 
+// `String.Slice.trimAscii`의 fdecl 인트린식 (Externs.fdeclOverride).
+// Lean 정의는 앞에서 skipWhile, 뒤에서 revSkipWhile을 돌며 그때마다 중간 Slice와
+// Nat 위치 계산을 만들어낸다 (사전 1줄당 Slice 약 3개). 여기서는 바이트를 직접 훑는다.
+//
+// Slice 표현은 방출된 코드가 그대로 보여준다: 단일 생성자 `{t: 0, n: 3,
+// f0: 문자열, f1: 시작 바이트 오프셋, f2: 끝 바이트 오프셋}` (오프셋은 Nat = 스칼라).
+// 공백 술어도 방출된 skipWhile에서 그대로 가져왔다: ' '(32) · '\t'(9) · '\r'(13) · '\n'(10).
+// 넷 다 ASCII라 바이트 비교로 충분하다 — 유효한 UTF-8에서 이 값의 바이트는
+// 언제나 그 자체로 완결된 1바이트 문자다(이어지는 바이트는 0x80 이상).
+//
+// 소유권: `sl`은 owned. 결과가 문자열 참조를 이어받는다.
+function is_ascii_space(c) { return c === 32 || c === 9 || c === 13 || c === 10; }
+
+export function lean_emitjs_slice_trim_ascii(sl) {
+  const s = sl.f0, b = str_bytes(s);
+  let i = Number(sl.f1), j = Number(sl.f2);
+  while (i < j && is_ascii_space(b[i])) i++;
+  while (j > i && is_ascii_space(b[j - 1])) j--;
+  if (sl.rc === 1) {           // 전용이면 제자리 갱신 (오프셋은 스칼라라 RC 영향 없음)
+    sl.f1 = i;
+    sl.f2 = j;
+    return sl;
+  }
+  sl.rc--;
+  s.rc++;
+  return { t: 0, rc: 1, n: 3, f0: s, f1: i, f2: j };
+}
+
 export function lean_string_data(a) {
   // String → List Char. 스프레드([...s])는 문자마다 1글자 문자열을 만들므로
   // 코드포인트 Number 배열을 만든 뒤 뒤에서부터 cons한다.

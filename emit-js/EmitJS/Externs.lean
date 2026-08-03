@@ -38,6 +38,9 @@ def fdeclOverride (n : Name) : Option String :=
   -- 방출된 코드로 직접 확인했고(원소 inc, bs는 dec 없음), 런타임 구현이 그 규약을 따른다.
   -- 타입 인자를 지운 일반형 `Array.append`은 도달 시 IR 본문 그대로 방출된다(느리지만 안전).
   | `Array.append._redArg => some "lean_array_append"
+  -- 앞뒤 공백을 skipWhile/revSkipWhile로 훑으며 중간 Slice와 Nat 위치를 만드는 대신
+  -- 바이트를 직접 훑는다 (사전 로드에서 줄마다 Slice 3개가 나오던 자리).
+  | `String.Slice.trimAscii => some "lean_emitjs_slice_trim_ascii"
   | _ => none
 
 /-- 소형 extern의 방출 시점 인라인 — C 백엔드에서 `lean.h`의 `static inline`이 공짜로
