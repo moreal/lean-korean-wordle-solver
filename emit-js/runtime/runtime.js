@@ -1142,6 +1142,35 @@ export function lean_array_push(a, v) {
   return a;
 }
 
+// Array.append (`Array.append._redArg`의 fdecl 인트린식): Lean 정의는 `bs.foldl push as`라
+// 원소마다 fold 반복 + lean_array_push 호출이 든다. 벌크 연산 하나로 대체한다.
+// 소유권은 그 IR의 차용 추론과 일치해야 한다: `a`는 owned, `b`는 **borrowed**
+// (원소를 읽으며 inc하고 b 자체는 dec하지 않는다).
+export function lean_array_append(a, b) {
+  const bf = b.f, bn = bf.length;   // 길이는 먼저 확정 — a === b 별칭이어도 안전
+  if (bn === 0) return a;
+  for (let i = 0; i < bn; i++) {
+    const c = bf[i];
+    if (typeof c === "object") c.rc++;  // 원소는 결과 배열로 owned 반환
+  }
+  const af = a.f;
+  if (a.rc === 1) {
+    for (let i = 0; i < bn; i++) af.push(bf[i]);
+    return a;
+  }
+  // 공유 배열: 최종 길이를 알므로 정확한 크기로 1회 할당해 채운다.
+  // (`concat`은 이 크기대(원소 1~3개)에서 직접 채우기보다 3배 느리다 — 측정)
+  a.rc--;
+  const an = af.length, f = new Array(an + bn);
+  for (let i = 0; i < an; i++) {
+    const c = af[i];
+    f[i] = c;
+    if (typeof c === "object") c.rc++;
+  }
+  for (let i = 0; i < bn; i++) f[an + i] = bf[i];
+  return { t: 246, rc: 1, f };
+}
+
 export function lean_array_pop(a) {
   a = ensure_exclusive_array(a);
   if (a.f.length > 0) {

@@ -33,6 +33,11 @@ def fdeclOverride (n : Name) : Option String :=
   -- v4.31 Init.System.IO의 의미론: \n으로 끝나면 \n(직전 \r 포함) 제거 후 push,
   -- \n 없이 끝나는 마지막 줄은 그대로 push, 빈 getLine(EOF)이면 종료.
   | `IO.FS.Handle.lines => some "lean_emitjs_handle_lines"
+  -- `bs.foldl push as` (원소마다 fold 반복 + push 호출, 공유 시 slice 후 n회 push)를
+  -- 벌크 연산 하나로. `_redArg`만 덮는다 — 이 이름의 IR에서 `bs`가 borrowed임을
+  -- 방출된 코드로 직접 확인했고(원소 inc, bs는 dec 없음), 런타임 구현이 그 규약을 따른다.
+  -- 타입 인자를 지운 일반형 `Array.append`은 도달 시 IR 본문 그대로 방출된다(느리지만 안전).
+  | `Array.append._redArg => some "lean_array_append"
   | _ => none
 
 /-- 소형 extern의 방출 시점 인라인 — C 백엔드에서 `lean.h`의 `static inline`이 공짜로
