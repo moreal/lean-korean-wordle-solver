@@ -101,7 +101,8 @@ abbrev M := StateRefT State (ReaderT Context (ExceptT String Id))
 | IRType | JS 표현 | 비고 |
 |---|---|---|
 | `uint8/16/32`, `float`, `float32` | `Number` | 산술 후 `& 0xFF` 등으로 랩어라운드 유지 |
-| `uint64`, `usize` | `BigInt` | `Number`는 2^53에서 깨진다 |
+| `uint64` | `BigInt` | 해시 믹싱이 2^53을 넘나들어 하이브리드의 분기 비용만 남는다 |
+| `usize` | 하이브리드 (§4.2) | 배열 인덱스는 사실상 전부 `Number` fast path |
 | `object`, `tobject`, `tagged` | 아래 3분법 | `lean_object*`에 대응 |
 | `erased`, `void` | `0` (더미) | |
 | `struct`, `union` | 미지원 — 명확한 에러 | EmitLLVM과 동일한 출발점 |
@@ -111,8 +112,8 @@ JS에서는 `typeof`가 그 역할을 한다:
 
 | Lean 값 | JS 값 | 판별 |
 |---|---|---|
-| 필드 없는 생성자 (`Bool.true`, `List.nil`), 박싱된 작은 스칼라 | `Number` (cidx 또는 값) | `typeof x === "number"` |
-| `Nat`/`Int` 큰 수 | `BigInt` | `typeof x === "bigint"` |
+| 필드 없는 생성자 (`Bool.true`, `List.nil`), 박싱된 작은 스칼라, `Nat`/`Int` ≤ 2^53-1 | `Number` (cidx 또는 값) | `typeof x === "number"` |
+| `Nat`/`Int` 2^53-1 초과 | `BigInt` | `typeof x === "bigint"` |
 | 힙 생성자 객체 | `{ t, rc, f }` | `typeof x === "object"` |
 
 ```js
@@ -127,10 +128,15 @@ function lean_obj_tag(x) { return typeof x === "object" ? x.t : Number(x); }
 
 ### 4.2 Nat / Int
 
-전부 `BigInt`. C 런타임의 "작은 수는 태그드 포인터, 큰 수는 GMP" 이중 표현을
-phase 1에서는 단일 `BigInt`로 통일한다 (정확성 우선).
-phase 5에서 "2^53 미만은 `Number`" 이중 표현 최적화를 검토하되,
-그 전까지 산술 extern(`Nat.add` 등)은 BigInt 연산으로 구현한다.
+**하이브리드 (phase 5에서 구현됨)**: C 런타임의 "작은 수는 태그드 포인터, 큰 수는 GMP"
+이중 표현에 대응해, `|v| ≤ 2^53-1`이면 `Number`, 초과만 `BigInt`로 표현한다.
+**정준성**: 같은 값이 두 표현으로 공존하지 않는다 — 모든 산술 extern은 작아진 결과를
+`Number`로 정규화해 돌려준다(`nnorm`/`inorm`). 동등은 `==`(혼합 표현도 수학적 비교),
+순서는 `<`/`<=`가 혼합 피연산자를 옳게 다룬다. fast path의 정확성 논거는
+runtime.js의 Nat 섹션 주석 참조 (핵심: 참 결과가 안전 범위면 IEEE 연산은 정확하고,
+넘으면 계산값도 2^53 이상으로 반올림돼 `r <= MAXN` 검사가 정확성 검사가 된다).
+`USize`도 같은 하이브리드(랩어라운드는 BigInt 경로에서만 발생 가능), `UInt64`는
+해시값이 상시 2^53을 넘어 순수 `BigInt`를 유지한다.
 
 ### 4.3 String
 
@@ -156,8 +162,13 @@ JS 문자열은 UTF-16이므로 표현을 그대로 쓰면 위치 API가 어긋�
 채택: **(b)**. 방출 규칙:
 
 ```js
-// inc x  →  if (typeof x === "object") x.rc++;     // c-플래그 있으면 typeof 검사 생략
-// dec x  →  if (typeof x === "object") x.rc--;     // 해제는 하지 않는다 (GC 담당)
+// inc x  →  if (typeof x === "object") x.rc++;         // c-플래그 없으면 typeof 검사 생략
+// dec x  →  if (typeof x === "object") RT.lean_dec_ref(x);
+//   ⚠ 단순 x.rc--로는 안 된다: rc가 0에 닿으면 C의 free처럼 자식 rc를 재귀 감소시켜야
+//   한다. 빼먹으면 "자식 inc 후 컨테이너 dec" 패턴이 자식 rc를 영구히 부풀려 rc===1
+//   fast path가 전부 죽는다 (qsort가 스왑마다 배열을 복사해 O(n²)이 되는 식).
+//   같은 이유로 extern들도 C ABI 소유권 규약(fget inc 반환, 공유 복사 시 원소 inc,
+//   uset 옛 원소 dec, apply의 클로저 소비 등)을 그대로 따른다.
 // del x  →  (no-op)
 // isShared x        →  x.rc > 1
 // Array.set (extern) →  a.rc === 1 ? 제자리 갱신 : 복사 후 갱신

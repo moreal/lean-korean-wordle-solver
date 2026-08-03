@@ -5,8 +5,9 @@ import EmitJS.Externs
 # EmitJS.Emit — IR `Decl` → JavaScript 방출기
 
 EMIT_JS_PLAN.md §4의 결정 사항 구현:
-- 값 표현 3분법: 스칼라 ctor = `Number`, Nat/Int = `BigInt`, 힙 ctor = `{t, rc, f}` (§4.1)
-- RC 에뮬레이션: `inc`/`dec` → `rc` 정수 증감, 해제는 GC 몫 (§4.4)
+- 값 표현: 스칼라 ctor = `Number`, Nat/Int/USize = 2^53 이하 `Number`·초과 `BigInt`(하이브리드),
+  UInt64 = `BigInt`, 힙 ctor = `{t, rc, f}` (§4.1·§4.2)
+- RC 에뮬레이션: `inc` → `rc` 증가, `dec` → `lean_dec_ref`(0 도달 시 자식 재귀 해제), 메모리 해제는 GC 몫 (§4.4)
 - 조인 포인트: `while (true) switch (__b)` 디스패치 루프, `jmp` → 대입 + `continue` (§4.6)
 - 자기 꼬리 재귀: 파라미터 재대입 + `continue` (§4.6)
 - extern: runtime.js 심볼로 연결, 미해결은 매니페스트에 수집 (§4.7)
@@ -200,13 +201,23 @@ def emitVDecl (z : VarId) (t : IRType) (e : IR.Expr) : M Unit := do
   | .unbox x => emitLn s!"var {vname z} = {vname x};"
   | .lit (.num n) =>
     if isNumberScalar t then emitLn s!"var {vname z} = {n};"
+    else if t matches .uint64 then emitLn s!"var {vname z} = {n}n;"
+    -- Nat/Int/USize 하이브리드 표현: 2^53-1 이하는 Number가 정준, 초과만 BigInt (§4.2)
+    else if n ≤ 9007199254740991 then emitLn s!"var {vname z} = {n};"
     else emitLn s!"var {vname z} = {n}n;"
   | .lit (.str s) => emitLn s!"var {vname z} = RT.lean_mk_string({jsStrLit s});"
   | .isShared x => emitLn s!"var {vname z} = {vname x}.rc > 1 ? 1 : 0;"
 
-/-- `inc`/`dec` 방출 (§4.4). `checked`면 스칼라 가능성이 있어 typeof 검사가 필요. -/
+/-- `inc`/`dec` 방출 (§4.4). inc는 rc 증가만이지만, dec는 rc가 0에 닿으면 C의 free처럼
+자식 rc를 재귀적으로 감소시켜야 하므로 런타임 `lean_dec_ref`를 호출한다 — 이걸 빼먹으면
+자식 rc가 부풀어 rc === 1 제자리 갱신 fast path가 죽는다 (qsort가 O(n²)이 되는 식).
+`checked`면 스칼라 가능성이 있어 typeof 검사가 필요. -/
 def emitRC (x : VarId) (op : String) (n : Nat) (checked : Bool) : M Unit := do
-  let upd := if n == 1 then s!"{vname x}.rc{op}{op}" else s!"{vname x}.rc {op}= {n}"
+  let upd :=
+    if op == "+" then
+      if n == 1 then s!"{vname x}.rc++" else s!"{vname x}.rc += {n}"
+    else
+      if n == 1 then s!"RT.lean_dec_ref({vname x})" else s!"RT.lean_dec_ref_n({vname x}, {n})"
   if checked then
     emitLn s!"if (typeof {vname x} === \"object\") {upd};"
   else

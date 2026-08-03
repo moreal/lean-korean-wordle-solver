@@ -37,7 +37,7 @@ CLI 옵션: `--path dir`(olean 검색 경로) · `--root name`(도달성 루트,
 | `EmitJS/Driver.lean` | env 로드, IR 조회(모듈 `.ir` 파트 포함), 도달성 폐포, 닫힌 항 초기화 순서, 출력 조립. 불안정한 컴파일러 내부 API와의 접촉면은 전부 여기에 격리 |
 | `EmitJS/Emit.lean` | IR `Decl` → JS 방출기. 값 표현 3분법, RC 에뮬레이션, 조인 포인트 디스패치 루프, 자기 꼬리 재귀 흡수 |
 | `EmitJS/Externs.lean` | extern 해석 오버라이드 테이블 (현재 비어 있음 — 표준 엔트리로 전부 해결됨) |
-| `runtime/runtime.js` | `lean_object` 대응 객체 모델, Nat/Int(BigInt), String(UTF-8 바이트 의미론), Array(RC=1 제자리 갱신), 클로저 apply, IO 스트림/파일(Node 동기), 브라우저 주입점(`set_host`) |
+| `runtime/runtime.js` | `lean_object` 대응 객체 모델, Nat/Int/USize(2^53 이하 Number·초과 BigInt 하이브리드), String(UTF-8 바이트 의미론), Array(RC=1 제자리 갱신), 클로저 apply, IO 스트림/파일(Node 동기), 브라우저 주입점(`set_host`) |
 
 방출 예 (`count` — 자기 꼬리 재귀가 루프로 흡수된 실제 출력):
 
@@ -76,8 +76,10 @@ function l_count(x_1, x_2) {
 ## 한계 (phase 5 후보)
 
 - `Task`/스레드, `struct`/`union` IRType, `reset`/`reuse` 미지원 (플랜의 비목표 — 마주치면 즉시 에러)
-- Nat이 전부 BigInt라 네이티브 대비 ~9× 느림 (솔버 세션 0.35s → 3.2s). 2^53 미만 Number
-  이중 표현이 1순위 최적화
+- 네이티브 대비 ~2.5× (솔버 세션 0.46s → 1.16s, Node). 한때 ~9×였던 것을
+  (1) dec의 자식 재귀 감소 + C ABI 소유권 규약(rc===1 fast path 복원),
+  (2) Nat/Int/USize 하이브리드 표현(2^53 이하 Number), (3) 공유 TextEncoder/Decoder·
+  무할당 UTF-8 경로로 줄였다. 남은 격차는 대부분 순수 함수형 할당 패턴의 GC 비용
 - 상호 꼬리 호출은 스택을 소모 (트램폴린 모드 미구현)
 - `Float` 포매팅 등 일부 extern은 C와 출력이 다를 수 있음 (미사용 경로)
 - IO는 동기 Node API 기준. 브라우저에서 파일 IO가 필요하면 `RT.set_host`로 주입

@@ -1,8 +1,12 @@
 // runtime.js — Lean 4 EmitJS 백엔드의 런타임 (EMIT_JS_PLAN.md §4)
 //
-// 값 표현 3분법 (§4.1):
+// 값 표현 (§4.1, 하이브리드 개정):
 //   - 필드 없는 생성자 / 박싱된 작은 스칼라  → Number
-//   - Nat / Int / UInt64 / USize            → BigInt
+//   - Nat / Int / USize                     → |v| ≤ 2^53-1 이면 Number, 초과만 BigInt
+//     (정준 표현: 같은 값이 두 표현으로 공존하지 않는다. 크기 비교·동등은
+//      JS의 혼합 비교(<, <=, ==)가 수학적으로 옳으므로 그대로 쓴다)
+//   - UInt64                                → 항상 BigInt (해시 믹싱이 2^53을 넘나들어
+//     혼합 표현의 분기 비용만 늘고 이득이 없다)
 //   - 힙 객체 (ctor/클로저/문자열/배열/…)    → { t, rc, ... }
 //     · ctor    { t: cidx, rc, f: [fields] }
 //     · closure { t: -1, rc, fn, arity, args }
@@ -11,9 +15,14 @@
 //     · ref     { t: 251, rc, v }
 //     · handle  { t: 254, rc, h: {...} }
 //
-// RC는 에뮬레이션한다 (§4.4): inc/dec는 rc 증감만, 해제는 GC 몫.
-// rc === 1 이면 배열/문자열 제자리 갱신 fast path를 탄다.
-// persistent(닫힌 항)는 rc = Infinity — 항상 "공유됨"으로 판정된다.
+// RC는 에뮬레이션한다 (§4.4): 메모리 해제는 GC 몫이지만, rc "카운트"는 C 런타임과
+// 동일하게 유지해야 한다. 특히 dec로 rc가 0이 되면 (C의 free처럼) 자식들의 rc를
+// 재귀적으로 감소시켜야 한다 — 이걸 빼먹으면 필드 추출 패턴(자식 inc 후 컨테이너 dec)이
+// 자식 rc를 영구히 부풀려, rc === 1 제자리 갱신 fast path가 전부 죽는다
+// (예: qsort가 스왑마다 배열 전체를 복사해 O(n²)이 된다).
+// 같은 이유로 extern들도 C ABI의 소유권 규약(fget은 inc해 반환, 공유 배열 복사 시
+// 원소 inc, uset은 옛 원소 dec 등)을 그대로 따른다.
+// persistent(닫힌 항)는 rc = Infinity — 항상 "공유됨"으로 판정되고 죽지 않는다.
 
 import * as __self from "./runtime.js";
 
@@ -34,6 +43,18 @@ export function __io_check(res, what) {
   throw new Error("initializer failed: " + what + ": " + io_error_str(res.f[0]));
 }
 
+// ───────────────────────── 하이브리드 수 표현 헬퍼
+
+const MAXN = 9007199254740991;   // Number.MAX_SAFE_INTEGER = 2^53 - 1
+const MAXB = 9007199254740991n;
+
+// Nat/USize 정규화: 0 ≤ b — 2^53 이하는 Number로
+function nnorm(b) { return b <= MAXB ? Number(b) : b; }
+// Int 정규화: |b| ≤ 2^53-1 이면 Number로
+function inorm(b) { return b <= MAXB && b >= -MAXB ? Number(b) : b; }
+// 어느 표현이든 BigInt로
+function nb(x) { return typeof x === "bigint" ? x : BigInt(x); }
+
 // ───────────────────────── 객체 모델
 
 export function tag(x) {
@@ -44,8 +65,45 @@ export function lean_mk_string(s) {
   return { t: 249, rc: 1, s, b: null };
 }
 
+// TextEncoder/TextDecoder는 상태가 없으므로 전역 1개를 재사용한다
+// (호출마다 만들면 사전 로드 같은 대량 문자열 경로가 수백 ms 느려진다).
+const UTF8_ENC = new TextEncoder();
+const UTF8_DEC = new TextDecoder();
+
+// 짧은 문자열은 TextEncoder 호출 오버헤드가 인코딩 자체보다 커서 수동 인코딩이 빠르다.
+// 길이를 먼저 세는 2-패스: 과할당분이 GC에 남지 않도록 정확한 크기로 만든다.
+function utf8_encode_short(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c >= 0xd800 && c < 0xdc00 ? (i++, 4) : 3;
+  }
+  const out = new Uint8Array(n);
+  let k = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) out[k++] = c;
+    else if (c < 0x800) {
+      out[k++] = 0xc0 | (c >> 6);
+      out[k++] = 0x80 | (c & 0x3f);
+    } else if (c >= 0xd800 && c < 0xdc00) {
+      const cp = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+      out[k++] = 0xf0 | (cp >> 18);
+      out[k++] = 0x80 | ((cp >> 12) & 0x3f);
+      out[k++] = 0x80 | ((cp >> 6) & 0x3f);
+      out[k++] = 0x80 | (cp & 0x3f);
+    } else {
+      out[k++] = 0xe0 | (c >> 12);
+      out[k++] = 0x80 | ((c >> 6) & 0x3f);
+      out[k++] = 0x80 | (c & 0x3f);
+    }
+  }
+  return out;
+}
+
 function str_bytes(o) {
-  if (o.b === null) o.b = new TextEncoder().encode(o.s);
+  if (o.b === null)
+    o.b = o.s.length <= 24 ? utf8_encode_short(o.s) : UTF8_ENC.encode(o.s);
   return o.b;
 }
 
@@ -61,15 +119,61 @@ export function lean_is_exclusive(o) {
   return typeof o === "object" && o.rc === 1;
 }
 
+// ───────────────────────── dec (§4.4: rc가 0이 되면 자식을 재귀 해제)
+
+// 명시적 스택 순회 — 긴 List 해제 시 호출 스택 오버플로를 피한다 (C 런타임의 todo 리스트와 동일)
+export function lean_dec_ref(o) {
+  if (--o.rc !== 0) return;
+  let stack = null;
+  for (;;) {
+    const kids = o.f ?? o.args;
+    if (kids !== undefined) {
+      for (let i = 0; i < kids.length; i++) {
+        const c = kids[i];
+        if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
+      }
+    } else if (o.v !== undefined) {
+      const c = o.v;
+      if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
+    }
+    if (stack === null || stack.length === 0) return;
+    o = stack.pop();
+  }
+}
+
+export function lean_dec(x) {
+  if (typeof x === "object") lean_dec_ref(x);
+}
+
+export function lean_dec_ref_n(o, n) {
+  o.rc -= n - 1;
+  lean_dec_ref(o);
+}
+
 // ───────────────────────── 클로저 적용 (§4.5)
+
+// 클로저는 owned로 소비된다: rc === 1이면 고정 인자를 "이동"(rc 무변), 공유 상태면
+// C의 apply와 동일하게 고정 인자를 inc하고 클로저를 dec한다 (클로저가 계속 들고 있으므로).
+function closure_spend(c) {
+  if (c.rc !== 1) {
+    c.rc--;
+    for (const x of c.args) if (typeof x === "object") x.rc++;
+  }
+}
 
 export function lean_apply(c, args) {
   for (;;) {
     const have = c.args.length + args.length;
-    if (have === c.arity) return c.fn(...c.args, ...args);
-    if (have < c.arity)
+    if (have === c.arity) {
+      closure_spend(c);
+      return c.fn(...c.args, ...args);
+    }
+    if (have < c.arity) {
+      closure_spend(c);
       return { t: -1, rc: 1, fn: c.fn, arity: c.arity, args: [...c.args, ...args] };
+    }
     const need = c.arity - c.args.length;
+    closure_spend(c);
     const r = c.fn(...c.args, ...args.slice(0, need));
     args = args.slice(need);
     c = r;
@@ -201,7 +305,7 @@ function mk_closure(fn, arity) {
 }
 
 function mk_stream(fd) {
-  return {
+  const s = {
     t: 0, rc: 1,
     f: [
       mk_closure((_w) => lean_io_result_mk_ok(0), 1), // flush
@@ -218,6 +322,9 @@ function mk_stream(fd) {
       mk_closure((_w) => (host.isTty(fd) ? 1 : 0), 1), // isTty : BaseIO — 값 직접 반환
     ],
   };
+  // 전역 캐시가 계속 들고 있으므로 persistent — 호출자들의 dec에 죽지 않는다
+  lean_mark_persistent(s);
+  return s;
 }
 
 const streams = { 0: null, 1: null, 2: null };
@@ -300,64 +407,197 @@ export function lean_panic_fn(dflt, msg) {
 }
 export function lean_panic_fn_borrowed(dflt, msg) { return lean_panic_fn(dflt, msg); }
 
-// ───────────────────────── Nat (전부 BigInt, §4.2)
+// ───────────────────────── Nat (하이브리드: ≤ 2^53-1 Number, 초과 BigInt)
+//
+// fast path의 정확성 근거: 두 정수 피연산자가 안전 범위이고 참 결과가 안전 범위면
+// IEEE 연산은 정확하다(표현 가능한 참 값은 반올림 없이 그대로 나온다). 참 결과가
+// 2^53을 넘으면 계산값도 2^53 이상으로 반올림되므로 `r <= MAXN` 검사가 곧 정확성 검사다.
+// 나눗셈은 `(a - a%b) / b` 꼴로 쓴다 — a%b는 정수 연산이라 정확하고, 몫은 나누어
+// 떨어지는 안전 정수 나눗셈이라 정확하다.
 
-export function lean_nat_add(a, b) { return a + b; }
-export function lean_nat_sub(a, b) { return a > b ? a - b : 0n; }
-export function lean_nat_mul(a, b) { return a * b; }
-export function lean_nat_div(a, b) { return b === 0n ? 0n : a / b; }
-export function lean_nat_mod(a, b) { return b === 0n ? a : a % b; }
-export function lean_nat_dec_eq(a, b) { return a === b ? 1 : 0; }
+export function lean_nat_add(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a + b;
+    if (r <= MAXN) return r;
+  }
+  return nb(a) + nb(b); // 참 결과 > MAXN — BigInt 유지가 정준
+}
+export function lean_nat_sub(a, b) {
+  if (typeof a === "number" && typeof b === "number") return a > b ? a - b : 0;
+  const x = nb(a), y = nb(b);
+  return x > y ? nnorm(x - y) : 0;
+}
+export function lean_nat_mul(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a * b;
+    if (r <= MAXN) return r;
+    return BigInt(a) * BigInt(b);
+  }
+  return nnorm(nb(a) * nb(b)); // 한쪽이 big이어도 0·1 곱은 작아질 수 있다
+}
+export function lean_nat_div(a, b) {
+  if (typeof a === "number" && typeof b === "number")
+    return b === 0 ? 0 : (a - (a % b)) / b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? 0 : nnorm(x / y);
+}
+export function lean_nat_mod(a, b) {
+  if (typeof a === "number" && typeof b === "number") return b === 0 ? a : a % b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? nnorm(x) : nnorm(x % y);
+}
+export function lean_nat_dec_eq(a, b) { return a == b ? 1 : 0; }   // == 는 혼합 표현도 수학적 비교
 export function lean_nat_dec_lt(a, b) { return a < b ? 1 : 0; }
 export function lean_nat_dec_le(a, b) { return a <= b ? 1 : 0; }
-export function lean_nat_land(a, b) { return a & b; }
-export function lean_nat_lor(a, b) { return a | b; }
-export function lean_nat_lxor(a, b) { return a ^ b; }
-export function lean_nat_shiftl(a, b) { return a << b; }
-export function lean_nat_shiftr(a, b) { return a >> b; }
-export function lean_nat_pow(a, b) { return a ** b; }
-export function lean_nat_gcd(a, b) { while (b !== 0n) { const t = a % b; a = b; b = t; } return a; }
-export function lean_nat_log2(a) { let r = 0n; while (a >= 2n) { a >>= 1n; r++; } return r; }
+export function lean_nat_land(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    if (a < 4294967296 && b < 4294967296) return (a & b) >>> 0;
+    return Number(BigInt(a) & BigInt(b)); // 결과 ≤ min(a,b) ≤ MAXN
+  }
+  return nnorm(nb(a) & nb(b));
+}
+export function lean_nat_lor(a, b) {
+  if (typeof a === "number" && typeof b === "number" && a < 4294967296 && b < 4294967296)
+    return (a | b) >>> 0;
+  return nnorm(nb(a) | nb(b));
+}
+export function lean_nat_lxor(a, b) {
+  if (typeof a === "number" && typeof b === "number" && a < 4294967296 && b < 4294967296)
+    return (a ^ b) >>> 0;
+  return nnorm(nb(a) ^ nb(b));
+}
+export function lean_nat_shiftl(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a * 2 ** b; // 2^b는 정확한 거듭제곱, 참 결과 ≤ MAXN이면 r도 정확
+    if (r <= MAXN) return r;
+  }
+  return nnorm(nb(a) << nb(b));
+}
+export function lean_nat_shiftr(a, b) {
+  if (typeof a === "number" && typeof b === "number")
+    return Math.floor(a / 2 ** b); // b ≥ 1024면 Infinity로 나눠 0 — 올바른 절단
+  return nnorm(nb(a) >> nb(b));
+}
+export function lean_nat_pow(a, b) { return nnorm(nb(a) ** nb(b)); }
+export function lean_nat_gcd(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    while (b !== 0) { const t = a % b; a = b; b = t; }
+    return a;
+  }
+  let x = nb(a), y = nb(b);
+  while (y !== 0n) { const t = x % y; x = y; y = t; }
+  return nnorm(x);
+}
+export function lean_nat_log2(a) {
+  let r = 0;
+  if (typeof a === "number") {
+    while (a >= 2) { a = (a - (a % 2)) / 2; r++; }
+  } else {
+    let x = a;
+    while (x >= 2n) { x >>= 1n; r++; }
+  }
+  return r;
+}
 export function lean_nat_repr(n) { return lean_mk_string(n.toString()); }
 
-// ───────────────────────── Int (BigInt; div/mod는 T-division, ediv/emod는 유클리드)
+// ───────────────────────── Int (하이브리드; div/mod는 T-division, ediv/emod는 유클리드)
+// JS의 %는 절단 나머지(부호는 피제수를 따름)라 T-division과 정확히 일치한다.
 
-export function lean_int_add(a, b) { return a + b; }
-export function lean_int_sub(a, b) { return a - b; }
-export function lean_int_mul(a, b) { return a * b; }
-export function lean_int_neg(a) { return -a; }
-export function lean_int_div(a, b) { return b === 0n ? 0n : a / b; }
-export function lean_int_mod(a, b) { return b === 0n ? a : a % b; }
+export function lean_int_add(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a + b;
+    if (r >= -MAXN && r <= MAXN) return r;
+  }
+  return nb(a) + nb(b);
+}
+export function lean_int_sub(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a - b;
+    if (r >= -MAXN && r <= MAXN) return r;
+  }
+  return nb(a) - nb(b);
+}
+export function lean_int_mul(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a * b;
+    if (r >= -MAXN && r <= MAXN) return r;
+    return BigInt(a) * BigInt(b);
+  }
+  return inorm(nb(a) * nb(b));
+}
+export function lean_int_neg(a) {
+  if (typeof a === "number") return a === 0 ? 0 : -a;
+  return -a;
+}
+export function lean_int_div(a, b) {
+  if (typeof a === "number" && typeof b === "number")
+    return b === 0 ? 0 : (a - (a % b)) / b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? 0 : inorm(x / y);
+}
+export function lean_int_mod(a, b) {
+  if (typeof a === "number" && typeof b === "number") return b === 0 ? a : a % b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? inorm(x) : inorm(x % y);
+}
 export function lean_int_ediv(a, b) {
-  if (b === 0n) return 0n;
-  const q = a / b, r = a % b;
-  return r < 0n ? (b > 0n ? q - 1n : q + 1n) : q;
+  if (typeof a === "number" && typeof b === "number") {
+    if (b === 0) return 0;
+    const r = a % b;
+    const q = (a - r) / b;
+    return r < 0 ? (b > 0 ? q - 1 : q + 1) : q;
+  }
+  const x = nb(a), y = nb(b);
+  if (y === 0n) return 0;
+  const q = x / y, r = x % y;
+  return inorm(r < 0n ? (y > 0n ? q - 1n : q + 1n) : q);
 }
 export function lean_int_emod(a, b) {
-  if (b === 0n) return a;
-  const r = a % b;
-  return r < 0n ? r + (b < 0n ? -b : b) : r;
+  if (typeof a === "number" && typeof b === "number") {
+    if (b === 0) return a;
+    const r = a % b;
+    return r < 0 ? r + Math.abs(b) : r;
+  }
+  const x = nb(a), y = nb(b);
+  if (y === 0n) return inorm(x);
+  const r = x % y;
+  return inorm(r < 0n ? r + (y < 0n ? -y : y) : r);
 }
-export function lean_int_dec_eq(a, b) { return a === b ? 1 : 0; }
+export function lean_int_dec_eq(a, b) { return a == b ? 1 : 0; }
 export function lean_int_dec_lt(a, b) { return a < b ? 1 : 0; }
 export function lean_int_dec_le(a, b) { return a <= b ? 1 : 0; }
-export function lean_int_dec_nonneg(a) { return a >= 0n ? 1 : 0; }
+export function lean_int_dec_nonneg(a) { return a >= 0 ? 1 : 0; }
 export function lean_nat_to_int(n) { return n; }
-export function lean_int_neg_succ_of_nat(n) { return -n - 1n; }
-export function lean_int_to_nat(a) { return a < 0n ? 0n : a; }
-export function lean_nat_abs(a) { return a < 0n ? -a : a; }
+export function lean_int_neg_succ_of_nat(n) {
+  // -(n+1): n = 2^53-1이면 결과 -2^53이 안전 범위를 벗어나 BigInt가 정준
+  if (typeof n === "number") return n === MAXN ? -MAXB - 1n : -n - 1;
+  return -n - 1n;
+}
+export function lean_int_to_nat(a) { return a < 0 ? 0 : a; }
+export function lean_nat_abs(a) {
+  if (typeof a === "number") return a < 0 ? -a : a;
+  return a < 0n ? -a : a;
+}
 
-// ───────────────────────── 고정폭 정수 (u8/u16/u32 = Number, u64/usize = BigInt)
+// ───────────────────────── 고정폭 정수 (u8/u16/u32 = Number, u64 = BigInt, usize = 하이브리드)
 
-export function lean_uint8_of_nat(n) { return Number(n & 0xffn); }
-export function lean_uint8_to_nat(a) { return BigInt(a); }
-export function lean_uint16_of_nat(n) { return Number(n & 0xffffn); }
-export function lean_uint16_to_nat(a) { return BigInt(a); }
-export function lean_uint32_of_nat(n) { return Number(n & 0xffffffffn); }
-export function lean_uint32_to_nat(a) { return BigInt(a); }
-export function lean_uint64_of_nat(n) { return BigInt.asUintN(64, n); }
-export function lean_uint64_to_nat(a) { return a; }
-export function lean_usize_of_nat(n) { return BigInt.asUintN(64, n); }
+export function lean_uint8_of_nat(n) {
+  return typeof n === "number" ? n & 0xff : Number(n & 0xffn); // 256 | 2^32 → ToInt32 후 마스크도 정확
+}
+export function lean_uint8_to_nat(a) { return a; }
+export function lean_uint16_of_nat(n) {
+  return typeof n === "number" ? n & 0xffff : Number(n & 0xffffn);
+}
+export function lean_uint16_to_nat(a) { return a; }
+export function lean_uint32_of_nat(n) {
+  return typeof n === "number" ? n >>> 0 : Number(n & 0xffffffffn);
+}
+export function lean_uint32_to_nat(a) { return a; }
+export function lean_uint64_of_nat(n) { return BigInt.asUintN(64, nb(n)); }
+export function lean_uint64_to_nat(a) { return nnorm(a); }
+export function lean_usize_of_nat(n) {
+  return typeof n === "number" ? n : nnorm(BigInt.asUintN(64, n));
+}
 export function lean_usize_to_nat(a) { return a; }
 
 export function lean_uint32_add(a, b) { return (a + b) >>> 0; }
@@ -392,18 +632,56 @@ export function lean_uint64_mix_hash(a, b) {
   return BigInt.asUintN(64, a * 33n + b);
 }
 
-export function lean_usize_add(a, b) { return BigInt.asUintN(64, a + b); }
-export function lean_usize_sub(a, b) { return BigInt.asUintN(64, a - b); }
-export function lean_usize_mul(a, b) { return BigInt.asUintN(64, a * b); }
-export function lean_usize_div(a, b) { return b === 0n ? 0n : a / b; }
-export function lean_usize_mod(a, b) { return b === 0n ? a : a % b; }
-export function lean_usize_dec_eq(a, b) { return a === b ? 1 : 0; }
+export function lean_usize_add(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a + b;
+    if (r <= MAXN) return r;
+  }
+  return nnorm(BigInt.asUintN(64, nb(a) + nb(b)));
+}
+export function lean_usize_sub(a, b) {
+  if (typeof a === "number" && typeof b === "number" && a >= b) return a - b;
+  return nnorm(BigInt.asUintN(64, nb(a) - nb(b)));
+}
+export function lean_usize_mul(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    const r = a * b;
+    if (r <= MAXN) return r;
+  }
+  return nnorm(BigInt.asUintN(64, nb(a) * nb(b)));
+}
+export function lean_usize_div(a, b) {
+  if (typeof a === "number" && typeof b === "number")
+    return b === 0 ? 0 : (a - (a % b)) / b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? 0 : nnorm(x / y);
+}
+export function lean_usize_mod(a, b) {
+  if (typeof a === "number" && typeof b === "number") return b === 0 ? a : a % b;
+  const x = nb(a), y = nb(b);
+  return y === 0n ? nnorm(x) : nnorm(x % y);
+}
+export function lean_usize_dec_eq(a, b) { return a == b ? 1 : 0; }
 export function lean_usize_dec_lt(a, b) { return a < b ? 1 : 0; }
 export function lean_usize_dec_le(a, b) { return a <= b ? 1 : 0; }
-export function lean_usize_land(a, b) { return a & b; }
-export function lean_usize_lor(a, b) { return a | b; }
-export function lean_usize_shift_left(a, b) { return BigInt.asUintN(64, a << (b & 63n)); }
-export function lean_usize_shift_right(a, b) { return a >> (b & 63n); }
+export function lean_usize_land(a, b) {
+  if (typeof a === "number" && typeof b === "number") {
+    if (a < 4294967296 && b < 4294967296) return (a & b) >>> 0;
+    return Number(BigInt(a) & BigInt(b));
+  }
+  return nnorm(nb(a) & nb(b)); // HashMap의 hash &&& mask: big & small → small
+}
+export function lean_usize_lor(a, b) {
+  if (typeof a === "number" && typeof b === "number" && a < 4294967296 && b < 4294967296)
+    return (a | b) >>> 0;
+  return nnorm(nb(a) | nb(b));
+}
+export function lean_usize_shift_left(a, b) {
+  return nnorm(BigInt.asUintN(64, nb(a) << (nb(b) & 63n)));
+}
+export function lean_usize_shift_right(a, b) {
+  return nnorm(nb(a) >> (nb(b) & 63n));
+}
 
 export function lean_uint8_dec_eq(a, b) { return a === b ? 1 : 0; }
 export function lean_uint8_dec_lt(a, b) { return a < b ? 1 : 0; }
@@ -441,11 +719,13 @@ export function lean_bool_to_uint64(b) { return BigInt(b); }
 export function lean_uint8_to_uint32(a) { return a; }
 export function lean_uint8_to_uint64(a) { return BigInt(a); }
 export function lean_uint32_to_uint64(a) { return BigInt(a); }
-export function lean_uint32_to_usize(a) { return BigInt(a); }
+export function lean_uint32_to_usize(a) { return a; }
 export function lean_uint64_to_uint32(a) { return Number(a & 0xffffffffn); }
-export function lean_usize_to_uint32(a) { return Number(a & 0xffffffffn); }
-export function lean_usize_to_uint64(a) { return a; }
-export function lean_uint64_to_usize(a) { return a; }
+export function lean_usize_to_uint32(a) {
+  return typeof a === "number" ? a >>> 0 : Number(a & 0xffffffffn);
+}
+export function lean_usize_to_uint64(a) { return nb(a); }
+export function lean_uint64_to_usize(a) { return nnorm(a); }
 
 // ───────────────────────── Float (Number)
 
@@ -460,52 +740,77 @@ export function lean_float_dec_le(a, b) { return a <= b ? 1 : 0; }
 export function lean_float_of_nat(n) { return Number(n); }
 export function lean_float_of_int(n) { return Number(n); }
 
-// ───────────────────────── String (§4.3: String.Pos는 UTF-8 바이트 오프셋)
+// ───────────────────────── String (§4.3: String.Pos는 UTF-8 바이트 오프셋 — Number)
 
 export function lean_string_dec_eq(a, b) { return a.s === b.s ? 1 : 0; }
 
 export function lean_string_dec_lt(a, b) {
-  // 코드포인트(= UTF-8 바이트) 사전순. JS UTF-16 비교는 보조 평면에서 어긋나므로 직접 순회.
-  const xa = [...a.s], xb = [...b.s];
-  const n = Math.min(xa.length, xb.length);
-  for (let i = 0; i < n; i++) {
-    const ca = xa[i].codePointAt(0), cb = xb[i].codePointAt(0);
+  // 코드포인트(= UTF-8 바이트) 사전순. JS UTF-16 문자열 비교는 보조 평면에서 어긋나므로
+  // 코드포인트 단위로 직접 순회한다 (배열 생성 없이).
+  const sa = a.s, sb = b.s;
+  let i = 0;
+  for (;;) {
+    if (i >= sa.length) return i < sb.length ? 1 : 0;
+    if (i >= sb.length) return 0;
+    const ca = sa.codePointAt(i), cb = sb.codePointAt(i);
     if (ca !== cb) return ca < cb ? 1 : 0;
+    i += ca > 0xffff ? 2 : 1;
   }
-  return xa.length < xb.length ? 1 : 0;
 }
 
 export function lean_string_append(a, b) { return lean_mk_string(a.s + b.s); }
 export function lean_string_push(a, c) { return lean_mk_string(a.s + String.fromCodePoint(c)); }
-export function lean_string_length(a) { return BigInt([...a.s].length); }
-export function lean_string_utf8_byte_size(a) { return BigInt(str_bytes(a).length); }
+export function lean_string_length(a) {
+  const s = a.s;
+  let n = 0;
+  for (let i = 0; i < s.length; n++) i += s.codePointAt(i) > 0xffff ? 2 : 1;
+  return n;
+}
+export function lean_string_utf8_byte_size(a) { return str_bytes(a).length; }
 export function lean_string_hash(a) {
   let h = 7n;
   for (const byte of str_bytes(a)) h = BigInt.asUintN(64, h * 31n + BigInt(byte));
   return h;
 }
 
-function utf8_decode_at(b, i) {
-  // (codepoint, seqLen) — 잘못된 시퀀스는 C와 마찬가지로 신경 쓰지 않는다 (Lean String은 항상 유효)
+// 선두 바이트로 시퀀스 길이, 위치로 코드포인트 — 튜플 할당 없이 나눠 읽는다
+function utf8_len(c0) {
+  return c0 < 0x80 ? 1 : c0 < 0xe0 ? 2 : c0 < 0xf0 ? 3 : 4;
+}
+
+function utf8_cp(b, i) {
+  // 잘못된 시퀀스는 C와 마찬가지로 신경 쓰지 않는다 (Lean String은 항상 유효)
   const c0 = b[i];
-  if (c0 < 0x80) return [c0, 1];
-  if (c0 < 0xe0) return [((c0 & 0x1f) << 6) | (b[i + 1] & 0x3f), 2];
-  if (c0 < 0xf0) return [((c0 & 0x0f) << 12) | ((b[i + 1] & 0x3f) << 6) | (b[i + 2] & 0x3f), 3];
-  return [((c0 & 0x07) << 18) | ((b[i + 1] & 0x3f) << 12) | ((b[i + 2] & 0x3f) << 6) | (b[i + 3] & 0x3f), 4];
+  if (c0 < 0x80) return c0;
+  if (c0 < 0xe0) return ((c0 & 0x1f) << 6) | (b[i + 1] & 0x3f);
+  if (c0 < 0xf0) return ((c0 & 0x0f) << 12) | ((b[i + 1] & 0x3f) << 6) | (b[i + 2] & 0x3f);
+  return ((c0 & 0x07) << 18) | ((b[i + 1] & 0x3f) << 12) | ((b[i + 2] & 0x3f) << 6) | (b[i + 3] & 0x3f);
+}
+
+function utf8_slice_to_str(b, i, j) {
+  if (j - i > 48) return UTF8_DEC.decode(b.subarray(i, j));
+  // 짧은 조각은 TextDecoder 호출 오버헤드가 커서 수동 디코딩이 빠르다
+  let s = "";
+  while (i < j) {
+    const cp = utf8_cp(b, i);
+    i += utf8_len(b[i]);
+    s += cp > 0xffff ? String.fromCodePoint(cp) : String.fromCharCode(cp);
+  }
+  return s;
 }
 
 export function lean_string_utf8_get(a, pos) {
   const b = str_bytes(a);
   const i = Number(pos);
   if (i >= b.length) return 65; // C와 동일: 범위 밖은 'A'
-  return utf8_decode_at(b, i)[0];
+  return utf8_cp(b, i);
 }
 
 export function lean_string_utf8_get_opt(a, pos) {
   const b = str_bytes(a);
   const i = Number(pos);
   if (i >= b.length) return 0; // Option.none
-  return { t: 1, rc: 1, f: [utf8_decode_at(b, i)[0]] };
+  return { t: 1, rc: 1, f: [utf8_cp(b, i)] };
 }
 
 export function lean_string_utf8_get_bang(a, pos) {
@@ -526,18 +831,18 @@ export function lean_string_utf8_set(a, pos, c) {
   const b = str_bytes(a);
   const i = Number(pos);
   if (i >= b.length) return a;
-  const len = utf8_decode_at(b, i)[1];
-  const head = new TextDecoder().decode(b.subarray(0, i));
-  const tail = new TextDecoder().decode(b.subarray(i + len));
-  if (a.rc !== 1) a.rc--;
+  const len = utf8_len(b[i]);
+  const head = utf8_slice_to_str(b, 0, i);
+  const tail = utf8_slice_to_str(b, i + len, b.length);
+  a.rc--; // owned로 소비 (문자열은 자식이 없어 rc 0이어도 추가 해제 불필요)
   return lean_mk_string(head + String.fromCodePoint(c) + tail);
 }
 
 export function lean_string_utf8_next(a, pos) {
   const b = str_bytes(a);
   const i = Number(pos);
-  if (i >= b.length) return pos + 1n;
-  return pos + BigInt(utf8_decode_at(b, i)[1]);
+  if (i >= b.length) return i + 1;
+  return i + utf8_len(b[i]);
 }
 
 export function lean_string_utf8_next_fast(a, pos) {
@@ -547,10 +852,10 @@ export function lean_string_utf8_next_fast(a, pos) {
 export function lean_string_utf8_prev(a, pos) {
   const b = str_bytes(a);
   let i = Number(pos);
-  if (i === 0 || i > b.length) return 0n;
+  if (i === 0 || i > b.length) return 0;
   i--;
   while (i > 0 && (b[i] & 0xc0) === 0x80) i--;
-  return BigInt(i);
+  return i;
 }
 
 export function lean_string_utf8_at_end(a, pos) {
@@ -561,14 +866,21 @@ export function lean_string_utf8_extract(a, start, stop) {
   const b = str_bytes(a);
   const i = Number(start), j = Number(stop);
   if (i >= j || i >= b.length) return lean_mk_string("");
-  return lean_mk_string(new TextDecoder().decode(b.subarray(i, Math.min(j, b.length))));
+  return lean_mk_string(utf8_slice_to_str(b, i, Math.min(j, b.length)));
 }
 
 export function lean_string_data(a) {
-  // String → List Char (뒤에서부터 cons)
+  // String → List Char. 스프레드([...s])는 문자마다 1글자 문자열을 만들므로
+  // 코드포인트 Number 배열을 만든 뒤 뒤에서부터 cons한다.
+  const s = a.s;
+  const cps = [];
+  for (let i = 0; i < s.length; ) {
+    const cp = s.codePointAt(i);
+    cps.push(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
   let l = 0;
-  const cs = [...a.s];
-  for (let i = cs.length - 1; i >= 0; i--) l = { t: 1, rc: 1, f: [cs[i].codePointAt(0), l] };
+  for (let i = cps.length - 1; i >= 0; i--) l = { t: 1, rc: 1, f: [cps[i], l] };
   return l;
 }
 
@@ -600,23 +912,43 @@ export function lean_string_posof(a, c) {
   const b = str_bytes(a);
   let i = 0;
   while (i < b.length) {
-    const [cp, len] = utf8_decode_at(b, i);
-    if (cp === c) return BigInt(i);
-    i += len;
+    if (utf8_cp(b, i) === c) return i;
+    i += utf8_len(b[i]);
   }
-  return BigInt(b.length);
+  return b.length;
 }
 
 export function lean_string_offsetofpos(a, pos) {
   // 바이트 오프셋 pos까지의 코드포인트 수
   const b = str_bytes(a);
   const end = Math.min(Number(pos), b.length);
-  let i = 0, k = 0n;
+  let i = 0, k = 0;
   while (i < end) {
-    i += utf8_decode_at(b, i)[1];
+    i += utf8_len(b[i]);
     k++;
   }
   return k;
+}
+
+export function lean_string_any(s, p) {
+  // s는 borrowed, 술어 p는 owned — apply가 호출마다 참조를 소비하므로 매번 inc
+  const str = s.s;
+  for (let i = 0; i < str.length; ) {
+    const cp = str.codePointAt(i);
+    i += cp > 0xffff ? 2 : 1;
+    p.rc++;
+    if (lean_apply(p, [cp]) === 1) {
+      lean_dec_ref(p);
+      return 1;
+    }
+  }
+  lean_dec_ref(p);
+  return 0;
+}
+
+export function lean_string_isprefixof(a, b) {
+  // 유효한 문자열은 홀로 된 서러게이트로 끝나지 않으므로 UTF-16 prefix = 코드포인트 prefix
+  return b.s.startsWith(a.s) ? 1 : 0;
 }
 
 export function lean_string_compare(a, b) {
@@ -637,11 +969,12 @@ export function lean_string_memcmp(lhs, rhs, lstart, rstart, len) {
 }
 
 // ───────────────────────── ByteArray ({t:248, rc, f: [u8 Number]})
+// 원소가 스칼라라 소유권 이동은 컨테이너 rc만 문제된다.
 
 export function lean_byte_array_mk(a) { return { t: 248, rc: 1, f: a.f.slice() }; }
 export function lean_byte_array_data(b) { return { t: 246, rc: 1, f: b.f.slice() }; }
 export function lean_mk_empty_byte_array(_cap) { return { t: 248, rc: 1, f: [] }; }
-export function lean_byte_array_size(b) { return BigInt(b.f.length); }
+export function lean_byte_array_size(b) { return b.f.length; }
 export function lean_byte_array_fget(b, i) { return b.f[Number(i)]; }
 export function lean_byte_array_uget(b, i) { return b.f[Number(i)]; }
 export function lean_byte_array_push(b, v) {
@@ -663,7 +996,7 @@ export function lean_string_to_utf8(s) {
 }
 
 export function lean_string_from_utf8(b) {
-  return lean_mk_string(new TextDecoder().decode(Uint8Array.from(b.f)));
+  return lean_mk_string(UTF8_DEC.decode(Uint8Array.from(b.f)));
 }
 
 export function lean_string_from_utf8_unchecked(b) { return lean_string_from_utf8(b); }
@@ -681,49 +1014,86 @@ export function lean_char_of_nat(n) {
   const c = Number(n);
   return (c < 0xd800 || (c >= 0xe000 && c < 0x110000)) ? c : 0;
 }
-export function lean_char_to_nat(c) { return BigInt(c); }
+export function lean_char_to_nat(c) { return c; }
 export function lean_char_utf8_size(c) {
-  return c < 0x80 ? 1n : c < 0x800 ? 2n : c < 0x10000 ? 3n : 4n;
+  return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
 }
 
 // ───────────────────────── Array ({t:246, rc, f}) — RC=1 제자리 갱신 fast path (§4.4)
 
+// 공유 배열을 갱신하기 전 전용 사본을 만든다: 원소들이 새 배열에서도 참조되므로 inc,
+// 원본 배열은 우리 참조 하나를 반납 (공유 상태에서만 오므로 rc가 0이 되지 않는다).
+function ensure_exclusive_array(a) {
+  if (a.rc === 1) return a;
+  a.rc--;
+  const f = a.f.slice();
+  for (let i = 0; i < f.length; i++) {
+    const c = f[i];
+    if (typeof c === "object") c.rc++;
+  }
+  return { t: 246, rc: 1, f };
+}
+
 export function lean_mk_empty_array() { return { t: 246, rc: 1, f: [] }; }
 export function lean_mk_empty_array_with_capacity(_cap) { return { t: 246, rc: 1, f: [] }; }
-export function lean_array_get_size(a) { return BigInt(a.f.length); }
-export function lean_array_size(a) { return BigInt(a.f.length); }
-export function lean_mk_array(n, v) { return { t: 246, rc: 1, f: new Array(Number(n)).fill(v) }; }
+export function lean_array_get_size(a) { return a.f.length; }
+export function lean_array_size(a) { return a.f.length; }
+
+export function lean_mk_array(n, v) {
+  const k = Number(n);
+  if (typeof v === "object") {
+    if (k === 0) lean_dec_ref(v); // v는 owned — 아무 데도 안 들어가면 소비
+    else v.rc += k - 1; // k개 슬롯이 모두 v를 참조
+  }
+  return { t: 246, rc: 1, f: new Array(k).fill(v) };
+}
 
 export function lean_array_push(a, v) {
-  if (a.rc === 1) { a.f.push(v); return a; }
-  a.rc--;
-  return { t: 246, rc: 1, f: [...a.f, v] };
+  a = ensure_exclusive_array(a);
+  a.f.push(v);
+  return a;
 }
 
 export function lean_array_pop(a) {
-  if (a.rc === 1) { a.f.pop(); return a; }
-  a.rc--;
-  return { t: 246, rc: 1, f: a.f.slice(0, -1) };
+  a = ensure_exclusive_array(a);
+  if (a.f.length > 0) {
+    const last = a.f.pop();
+    if (typeof last === "object") lean_dec_ref(last);
+  }
+  return a;
 }
 
-export function lean_array_uget(a, i) { return a.f[Number(i)]; }
-export function lean_array_fget(a, i) { return a.f[Number(i)]; }
+export function lean_array_uget(a, i) {
+  const r = a.f[Number(i)];
+  if (typeof r === "object") r.rc++; // 원소는 owned로 반환
+  return r;
+}
+export function lean_array_fget(a, i) { return lean_array_uget(a, i); }
 export function lean_array_fget_borrowed(a, i) { return a.f[Number(i)]; }
 export function lean_array_uget_borrowed(a, i) { return a.f[Number(i)]; }
-export function lean_array_get(_dflt, a, i) {
+export function lean_array_get(dflt, a, i) {
+  const k = Number(i);
+  if (k < a.f.length) {
+    lean_dec(dflt); // dflt는 owned — 원소를 돌려주는 경우 소비
+    const r = a.f[k];
+    if (typeof r === "object") r.rc++;
+    return r;
+  }
+  return dflt;
+}
+export function lean_array_get_borrowed(_dflt, a, i) {
   const k = Number(i);
   return k < a.f.length ? a.f[k] : _dflt;
 }
-export function lean_array_get_borrowed(_dflt, a, i) { return lean_array_get(_dflt, a, i); }
 export function lean_array_to_list(a) { return lean_array_data(a); }
 export function lean_list_to_array(l) { return lean_array_mk(l); }
 
 function array_set(a, i, v) {
-  if (a.rc === 1) { a.f[i] = v; return a; }
-  a.rc--;
-  const f = [...a.f];
-  f[i] = v;
-  return { t: 246, rc: 1, f };
+  a = ensure_exclusive_array(a);
+  const old = a.f[i];
+  if (typeof old === "object") lean_dec_ref(old); // 갈아끼워지는 옛 원소 소비
+  a.f[i] = v;
+  return a;
 }
 
 export function lean_array_uset(a, i, v) { return array_set(a, Number(i), v); }
@@ -734,29 +1104,51 @@ export function lean_array_set(a, i, v) {
 }
 
 export function lean_array_fswap(a, i, j) {
-  const x = a.f[Number(i)], y = a.f[Number(j)];
-  a = array_set(a, Number(i), y);
-  return array_set(a, Number(j), x);
+  a = ensure_exclusive_array(a);
+  const bi = Number(i), bj = Number(j);
+  const x = a.f[bi];
+  a.f[bi] = a.f[bj];
+  a.f[bj] = x;
+  return a;
 }
 export function lean_array_uswap(a, i, j) { return lean_array_fswap(a, i, j); }
 
 export function lean_array_mk(l) {
-  // List → Array
+  // List → Array (리스트는 owned로 소비: 셀이 죽으면 원소 참조가 배열로 "이동",
+  // 셀이 공유 상태면 원소·다음 셀을 inc해 리스트 쪽 참조를 유지)
   const f = [];
-  while (typeof l === "object") { f.push(l.f[0]); l = l.f[1]; }
+  while (typeof l === "object") {
+    const e = l.f[0], next = l.f[1];
+    f.push(e);
+    if (l.rc === 1) l.rc = 0;
+    else {
+      l.rc--;
+      if (typeof e === "object") e.rc++;
+      if (typeof next === "object") next.rc++;
+    }
+    l = next;
+  }
   return { t: 246, rc: 1, f };
 }
 
 export function lean_array_data(a) {
-  // Array → List
+  // Array → List (배열은 owned로 소비 — 죽으면 원소가 이동, 공유면 원소 inc)
   let l = 0;
   for (let i = a.f.length - 1; i >= 0; i--) l = { t: 1, rc: 1, f: [a.f[i], l] };
+  if (a.rc === 1) a.rc = 0;
+  else {
+    a.rc--;
+    for (let i = 0; i < a.f.length; i++) {
+      const c = a.f[i];
+      if (typeof c === "object") c.rc++;
+    }
+  }
   return l;
 }
 
 // ───────────────────────── 플랫폼
 
-export function lean_system_platform_nbits() { return 64n; }
+export function lean_system_platform_nbits() { return 64; }
 export function lean_system_platform_windows() { return 0; }
 export function lean_system_platform_osx() { return 1; }
 export function lean_system_platform_emscripten() { return 0; }
@@ -764,7 +1156,15 @@ export function lean_system_platform_emscripten() { return 0; }
 // ───────────────────────── ST.Ref ({t:251, rc, v})
 
 export function lean_st_mk_ref(v) { return lean_io_result_mk_ok({ t: 251, rc: 1, v }); }
-export function lean_st_ref_get(r) { return lean_io_result_mk_ok(r.v); }
-export function lean_st_ref_set(r, v) { r.v = v; return lean_io_result_mk_ok(0); }
+export function lean_st_ref_get(r) {
+  const v = r.v;
+  if (typeof v === "object") v.rc++; // 값은 owned로 반환, ref도 계속 보유
+  return lean_io_result_mk_ok(v);
+}
+export function lean_st_ref_set(r, v) {
+  lean_dec(r.v); // 갈아끼워지는 옛 값 소비
+  r.v = v;
+  return lean_io_result_mk_ok(0);
+}
 export function lean_st_ref_take(r) { const v = r.v; r.v = 0; return lean_io_result_mk_ok(v); }
 export function lean_st_ref_swap(r, v) { const old = r.v; r.v = v; return lean_io_result_mk_ok(old); }
