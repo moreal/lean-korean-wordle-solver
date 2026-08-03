@@ -70,8 +70,16 @@ export function lean_mk_string(s) {
 // 바이트 표현을 이미 아는 곳(파일 입력, extract)에서 캐시를 미리 채워 재인코딩을 없앤다.
 // b는 뷰여도 된다 — 문자열은 b를 절대 변경하지 않는다. 대신 뷰는 부모 버퍼를 살려두므로
 // (거대 문자열의 조각을 오래 보관하는 병리적 경우) 메모리 유지 비용이 있을 수 있다.
+// 불변식: `b`는 항상 **순수 Uint8Array**다. Node의 Buffer도 Uint8Array이지만 별도 맵을
+// 가지므로, 섞이면 str_bytes를 쓰는 모든 지점(인덱싱·length·subarray)이 다형이 된다.
+// 파일/스트림 경로는 Buffer를 다루니 뷰를 만들 때 반드시 여기로 정규화해서 넣는다.
 function mk_string_with_bytes(s, b) {
   return { t: 249, rc: 1, s, b };
+}
+
+// Buffer(또는 그 subarray)를 복사 없이 순수 Uint8Array 뷰로
+function u8_view(b, start, end) {
+  return new Uint8Array(b.buffer, b.byteOffset + start, end - start);
 }
 
 // TextEncoder/TextDecoder는 상태가 없으므로 전역 1개를 재사용한다
@@ -418,7 +426,8 @@ export function lean_io_prim_handle_get_line(hobj) {
     // 파일 내용은 이미 UTF-8 — 디코드한 문자열에 원본 바이트를 캐시로 부착해
     // 이후 바이트 단위 연산(trim, Pos 계산)의 재인코딩을 없앤다.
     const b = handle_getline_bytes(hobj.h);
-    return lean_io_result_mk_ok(mk_string_with_bytes(b.toString("utf8"), b));
+    return lean_io_result_mk_ok(
+      mk_string_with_bytes(b.toString("utf8"), u8_view(b, 0, b.length)));
   } catch (e) {
     return lean_io_result_mk_error(mk_user_error(e.message));
   }
@@ -445,18 +454,18 @@ export function lean_emitjs_handle_lines(hobj, _w) {
     h.buf = Buffer.alloc(0);
     const f = [];
     let start = 0;
+    // 줄마다 subarray(Buffer 할당)를 만들고 그것을 디코드하는 대신, 범위 지정
+    // toString으로 중간 Buffer 없이 디코드하고 바이트는 뷰로만 붙인다.
     for (;;) {
       const nl = buf.indexOf(10, start);
       if (nl < 0) break;
       let end = nl;
       if (end > start && buf[end - 1] === 13) end--; // \r\n → \r까지 제거
-      const line = buf.subarray(start, end);
-      f.push(mk_string_with_bytes(line.toString("utf8"), line));
+      f.push(mk_string_with_bytes(buf.toString("utf8", start, end), u8_view(buf, start, end)));
       start = nl + 1;
     }
     if (start < buf.length) {
-      const line = buf.subarray(start);
-      f.push(mk_string_with_bytes(line.toString("utf8"), line));
+      f.push(mk_string_with_bytes(buf.toString("utf8", start), u8_view(buf, start, buf.length)));
     }
     lean_dec(hobj); // h는 owned로 소비 (Handle은 자식이 없다)
     return lean_io_result_mk_ok({ t: 246, rc: 1, f });
