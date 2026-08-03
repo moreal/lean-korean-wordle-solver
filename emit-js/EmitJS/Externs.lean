@@ -20,4 +20,115 @@ def jsOverride (n : Name) : Option String :=
   match n with
   | _ => none
 
+/-- 소형 extern의 방출 시점 인라인 — C 백엔드에서 `lean.h`의 `static inline`이 공짜로
+받는 인라이닝의 JS 대응물. `fap` 호출 지점에서 `RT.*` 호출 대신 연산자 식을 방출한다.
+
+두 가지 불변식:
+- 의미는 runtime.js의 동명 함수와 **정확히** 일치해야 한다 (difftest가 감시).
+- 심볼은 runtime.js에 실제로 존재해야 한다 — `pap`(클로저) 경로는 여전히 `RT.{sym}`을
+  참조하고, 해석 결과가 `__check` 목록에 들어가기 때문이다.
+
+혼합 수 표현(Number/BigInt 하이브리드) 주의: Nat/Int/USize 비교는 `==`/`<`/`<=`가
+수학적 비교라 그대로 쓰고, 단일 표현 타입(uint*/float)은 runtime과 같은 `===`를 쓴다. -/
+def inlineJs? (sym : String) (z : String) (args : Array String) : Option (Array String) :=
+  if args.isEmpty then none else
+  let a := args[0]!
+  let b := fun () => args[1]!
+  let one := fun (e : String) => some #[s!"var {z} = {e};"]
+  match sym, args.size with
+  -- 비교 (하이브리드: 혼합 표현도 옳은 수학적 비교)
+  | "lean_nat_dec_eq", 2 | "lean_int_dec_eq", 2 | "lean_usize_dec_eq", 2 =>
+    one s!"{a} == {b ()} ? 1 : 0"
+  | "lean_nat_dec_lt", 2 | "lean_int_dec_lt", 2 | "lean_usize_dec_lt", 2 =>
+    one s!"{a} < {b ()} ? 1 : 0"
+  | "lean_nat_dec_le", 2 | "lean_int_dec_le", 2 | "lean_usize_dec_le", 2 =>
+    one s!"{a} <= {b ()} ? 1 : 0"
+  | "lean_int_dec_nonneg", 1 => one s!"{a} >= 0 ? 1 : 0"
+  -- 비교 (단일 표현: uint8/16/32는 Number, uint64는 BigInt, float는 Number)
+  | "lean_uint8_dec_eq", 2 | "lean_uint16_dec_eq", 2 | "lean_uint32_dec_eq", 2
+  | "lean_uint64_dec_eq", 2 | "lean_float_dec_eq", 2 =>
+    one s!"{a} === {b ()} ? 1 : 0"
+  | "lean_uint8_dec_lt", 2 | "lean_uint16_dec_lt", 2 | "lean_uint32_dec_lt", 2
+  | "lean_uint64_dec_lt", 2 | "lean_float_dec_lt", 2 =>
+    one s!"{a} < {b ()} ? 1 : 0"
+  | "lean_uint8_dec_le", 2 | "lean_uint16_dec_le", 2 | "lean_uint32_dec_le", 2
+  | "lean_uint64_dec_le", 2 | "lean_float_dec_le", 2 =>
+    one s!"{a} <= {b ()} ? 1 : 0"
+  | "lean_string_dec_eq", 2 => one s!"{a}.s === {b ()}.s ? 1 : 0"
+  -- Array (uget은 소유 반환 → rc 증가; 인덱스는 하이브리드여도 JS 키 변환이 옳다)
+  | "lean_array_get_size", 1 | "lean_array_size", 1 => one s!"{a}.f.length"
+  | "lean_array_uget", 2 | "lean_array_fget", 2 =>
+    some #[s!"var {z} = {a}.f[{b ()}];",
+           s!"if (typeof {z} === \"object\") {z}.rc++;"]
+  | "lean_array_uget_borrowed", 2 | "lean_array_fget_borrowed", 2 =>
+    one s!"{a}.f[{b ()}]"
+  -- 항등 변환
+  | "lean_uint8_to_nat", 1 | "lean_uint16_to_nat", 1 | "lean_uint32_to_nat", 1
+  | "lean_usize_to_nat", 1 | "lean_char_to_nat", 1 | "lean_nat_to_int", 1
+  | "lean_uint8_to_uint16", 1 | "lean_uint8_to_uint32", 1 | "lean_uint16_to_uint32", 1
+  | "lean_uint32_to_usize", 1 =>
+    one a
+  | "lean_int_to_nat", 1 => one s!"{a} < 0 ? 0 : {a}"
+  | "lean_int_neg", 1 => one s!"{a} === 0 ? 0 : -{a}"
+  | "lean_nat_abs", 1 => one s!"{a} < 0 ? -{a} : {a}"
+  -- 폭 변환
+  | "lean_uint8_to_uint64", 1 | "lean_uint16_to_uint64", 1 | "lean_uint32_to_uint64", 1
+  | "lean_bool_to_uint64", 1 =>
+    one s!"BigInt({a})"
+  | "lean_uint64_to_uint32", 1 => one s!"Number({a} & 0xffffffffn)"
+  | "lean_uint32_to_uint16", 1 => one s!"{a} & 0xffff"
+  | "lean_uint16_to_uint8", 1 => one s!"{a} & 0xff"
+  -- uint64 (BigInt)
+  | "lean_uint64_add", 2 => one s!"BigInt.asUintN(64, {a} + {b ()})"
+  | "lean_uint64_sub", 2 => one s!"BigInt.asUintN(64, {a} - {b ()})"
+  | "lean_uint64_mul", 2 => one s!"BigInt.asUintN(64, {a} * {b ()})"
+  | "lean_uint64_div", 2 => one s!"{b ()} === 0n ? 0n : {a} / {b ()}"
+  | "lean_uint64_mod", 2 => one s!"{b ()} === 0n ? {a} : {a} % {b ()}"
+  | "lean_uint64_land", 2 => one s!"{a} & {b ()}"
+  | "lean_uint64_lor", 2 => one s!"{a} | {b ()}"
+  | "lean_uint64_lxor", 2 | "lean_uint64_xor", 2 => one s!"{a} ^ {b ()}"
+  | "lean_uint64_shift_left", 2 => one s!"BigInt.asUintN(64, {a} << ({b ()} & 63n))"
+  | "lean_uint64_shift_right", 2 => one s!"{a} >> ({b ()} & 63n)"
+  | "lean_uint64_mix_hash", 2 => one s!"BigInt.asUintN(64, {a} * 33n + {b ()})"
+  -- uint32 (Number, 랩어라운드는 >>> 0)
+  | "lean_uint32_add", 2 => one s!"({a} + {b ()}) >>> 0"
+  | "lean_uint32_sub", 2 => one s!"({a} - {b ()}) >>> 0"
+  | "lean_uint32_mul", 2 => one s!"Math.imul({a}, {b ()}) >>> 0"
+  | "lean_uint32_div", 2 => one s!"{b ()} === 0 ? 0 : ({a} / {b ()}) >>> 0"
+  | "lean_uint32_mod", 2 => one s!"{b ()} === 0 ? {a} : {a} % {b ()}"
+  | "lean_uint32_land", 2 => one s!"({a} & {b ()}) >>> 0"
+  | "lean_uint32_lor", 2 => one s!"({a} | {b ()}) >>> 0"
+  | "lean_uint32_lxor", 2 => one s!"({a} ^ {b ()}) >>> 0"
+  | "lean_uint32_shift_left", 2 => one s!"({a} << ({b ()} & 31)) >>> 0"
+  | "lean_uint32_shift_right", 2 => one s!"{a} >>> ({b ()} & 31)"
+  -- uint8 / uint16
+  | "lean_uint8_add", 2 => one s!"({a} + {b ()}) & 0xff"
+  | "lean_uint8_sub", 2 => one s!"({a} - {b ()}) & 0xff"
+  | "lean_uint8_mul", 2 => one s!"({a} * {b ()}) & 0xff"
+  | "lean_uint8_div", 2 => one s!"{b ()} === 0 ? 0 : Math.floor({a} / {b ()})"
+  | "lean_uint8_mod", 2 => one s!"{b ()} === 0 ? {a} : {a} % {b ()}"
+  | "lean_uint8_land", 2 => one s!"{a} & {b ()}"
+  | "lean_uint8_lor", 2 => one s!"{a} | {b ()}"
+  | "lean_uint8_lxor", 2 => one s!"{a} ^ {b ()}"
+  | "lean_uint8_shift_left", 2 => one s!"({a} << ({b ()} & 7)) & 0xff"
+  | "lean_uint8_shift_right", 2 => one s!"{a} >> ({b ()} & 7)"
+  | "lean_uint16_add", 2 => one s!"({a} + {b ()}) & 0xffff"
+  | "lean_uint16_sub", 2 => one s!"({a} - {b ()}) & 0xffff"
+  | "lean_uint16_land", 2 => one s!"{a} & {b ()}"
+  | "lean_uint16_lor", 2 => one s!"{a} | {b ()}"
+  | "lean_uint16_lxor", 2 => one s!"{a} ^ {b ()}"
+  | "lean_uint16_shift_left", 2 => one s!"({a} << ({b ()} & 15)) & 0xffff"
+  | "lean_uint16_shift_right", 2 => one s!"{a} >> ({b ()} & 15)"
+  -- Float
+  | "lean_float_add", 2 => one s!"{a} + {b ()}"
+  | "lean_float_sub", 2 => one s!"{a} - {b ()}"
+  | "lean_float_mul", 2 => one s!"{a} * {b ()}"
+  | "lean_float_div", 2 => one s!"{a} / {b ()}"
+  | "lean_float_negate", 1 => one s!"-{a}"
+  | "lean_float_of_nat", 1 | "lean_float_of_int", 1 => one s!"Number({a})"
+  -- Char
+  | "lean_char_utf8_size", 1 =>
+    one s!"{a} < 128 ? 1 : {a} < 2048 ? 2 : {a} < 65536 ? 3 : 4"
+  | _, _ => none
+
 end EmitJS.Externs

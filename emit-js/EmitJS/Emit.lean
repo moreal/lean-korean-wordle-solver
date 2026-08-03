@@ -156,10 +156,15 @@ def emitFap (z : VarId) (c : Name) (ys : Array Arg) : M Unit := do
   | some (.extern _ xs _ ext) =>
     match ← resolveExtern c ext with
     | some sym =>
-      if xs.isEmpty then
-        emitLn s!"var {vname z} = RT.{sym};"
-      else
-        emitLn s!"var {vname z} = RT.{sym}({", ".intercalate (externArgs xs ys).toList});"
+      let args := externArgs xs ys
+      -- 소형 extern은 호출 대신 연산자 식으로 인라인 (Externs.inlineJs? 참조)
+      match Externs.inlineJs? sym (vname z) args with
+      | some lines => for l in lines do emitLn l
+      | none =>
+        if xs.isEmpty then
+          emitLn s!"var {vname z} = RT.{sym};"
+        else
+          emitLn s!"var {vname z} = RT.{sym}({", ".intercalate args.toList});"
     | none => emitLn s!"var {vname z} = RT.__missing({jsStrLit c.toString});"
   | none => throw s!"emitFap: unknown declaration '{c}' (reachability bug)"
 
