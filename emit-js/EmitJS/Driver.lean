@@ -205,9 +205,9 @@ def emitProgram (env : Environment) (opts : EmitOptions) : Except String EmitOut
       withIndent do
         emitLn "initialize();"
         emitLn "let args = 0;"
-        emitLn "for (let i = argv.length - 1; i >= 0; i--) args = { t: 1, rc: 1, f: [RT.lean_mk_string(argv[i]), args] };"
+        emitLn "for (let i = argv.length - 1; i >= 0; i--) args = { t: 1, rc: 1, n: 2, f0: RT.lean_mk_string(argv[i]), f1: args };"
         emitLn (if arity == 2 then "const res = l_main(args, 0);" else "const res = l_main(args);")
-        emitLn "if (RT.tag(res) === 0) { const v = res.f[0]; return typeof v === \"number\" ? v : 0; }"
+        emitLn "if (RT.tag(res) === 0) { const v = res.f0; return typeof v === \"number\" ? v : 0; }"
         emitLn "RT.lean_io_result_show_error(res);"
         emitLn "return 1;"
       emitLn "}"

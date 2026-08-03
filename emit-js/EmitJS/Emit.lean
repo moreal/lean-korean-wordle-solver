@@ -193,12 +193,19 @@ def emitVDecl (z : VarId) (t : IRType) (e : IR.Expr) : M Unit := do
     if i.size == 0 && i.usize == 0 && i.ssize == 0 then
       emitLn s!"var {vname z} = {i.cidx};"
     else
-      emitLn s!"var {vname z} = \{ t: {i.cidx}, rc: 1, f: [{joinArgs ys}] };"
+      -- 고정 슬롯 ctor ({t, rc, n, f0…}): 객체+배열 2할당 대신 1할당.
+      -- n = 객체 필드 수 (dec_ref/mark_persistent의 순회 범위 — 스칼라 슬롯은 제외).
+      -- 스칼라 슬롯(usize/ssize)도 지금 0으로 채운다 — 이후 uset/sset이 프로퍼티를
+      -- 추가하며 히든 클래스를 바꾸지 않도록.
+      let objFields := ys.toList.zipIdx.map fun (y, k) => s!"f{k}: {argToJs y}"
+      let scalarSlots := (List.range (i.usize + i.ssize)).map fun k => s!"f{i.size + k}: 0"
+      let fields := ", ".intercalate (objFields ++ scalarSlots)
+      emitLn s!"var {vname z} = \{ t: {i.cidx}, rc: 1, n: {i.size}, {fields} };"
   | .reset _ _ | .reuse .. =>
     throw s!"reset/reuse in stored IR of '{(← read).currName}' — ExpandResetReuse should have run"
-  | .proj i x => emitLn s!"var {vname z} = {vname x}.f[{i}];"
-  | .uproj i x => emitLn s!"var {vname z} = {vname x}.f[{i}];"
-  | .sproj n o x => emitLn s!"var {vname z} = {vname x}.f[{n + o}];"
+  | .proj i x => emitLn s!"var {vname z} = {vname x}.f{i};"
+  | .uproj i x => emitLn s!"var {vname z} = {vname x}.f{i};"
+  | .sproj n o x => emitLn s!"var {vname z} = {vname x}.f{n + o};"
   | .fap c ys => emitFap z c ys
   | .pap c ys => emitPap z c ys
   | .ap x ys => emitLn s!"var {vname z} = RT.lean_apply({vname x}, [{joinArgs ys}]);"
@@ -261,10 +268,10 @@ partial def emitBlock (b : FnBody) : M Unit := do
     emitVDecl x t e
     emitBlock k
   | .jdecl _ _ _ k => emitBlock k  -- 본문은 collectJPs가 수집, 디스패치 case로 방출
-  | .set x i y k => emitLn s!"{vname x}.f[{i}] = {argToJs y};"; emitBlock k
+  | .set x i y k => emitLn s!"{vname x}.f{i} = {argToJs y};"; emitBlock k
   | .setTag x c k => emitLn s!"{vname x}.t = {c};"; emitBlock k
-  | .uset x i y k => emitLn s!"{vname x}.f[{i}] = {vname y};"; emitBlock k
-  | .sset x i o y _ k => emitLn s!"{vname x}.f[{i + o}] = {vname y};"; emitBlock k
+  | .uset x i y k => emitLn s!"{vname x}.f{i} = {vname y};"; emitBlock k
+  | .sset x i o y _ k => emitLn s!"{vname x}.f{i + o} = {vname y};"; emitBlock k
   | .inc x n c persistent k =>
     unless persistent do emitRC x "+" n c
     emitBlock k

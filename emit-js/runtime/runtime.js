@@ -8,10 +8,12 @@
 //   - UInt64                                → 항상 BigInt (해시 믹싱이 2^53을 넘나들어
 //     혼합 표현의 분기 비용만 늘고 이득이 없다)
 //   - 힙 객체 (ctor/클로저/문자열/배열/…)    → { t, rc, ... }
-//     · ctor    { t: cidx, rc, f: [fields] }
+//     · ctor    { t: cidx, rc, n, f0, f1, … }  — 고정 슬롯 (배열 없이 1할당).
+//       n = 객체 필드 수(자식 순회 범위); 스칼라(usize/ssize) 슬롯은 n 이후 인덱스에
+//       고정 프로퍼티로 존재하고 순회에서 제외된다. ctor 판별은 `n !== undefined`.
 //     · closure { t: -1, rc, fn, arity, args }
 //     · string  { t: 249, rc, s: jsString, b: Uint8Array|null }   (§4.3)
-//     · array   { t: 246, rc, f: [elems] }
+//     · array   { t: 246, rc, f: [elems] }     (가변 길이라 배열 유지; ByteArray t:248도)
 //     · ref     { t: 251, rc, v }
 //     · handle  { t: 254, rc, h: {...} }
 //
@@ -39,8 +41,8 @@ export function __missing(name) {
 }
 
 export function __io_check(res, what) {
-  if (tag(res) === 0) return res.f[0];
-  throw new Error("initializer failed: " + what + ": " + io_error_str(res.f[0]));
+  if (tag(res) === 0) return res.f0;
+  throw new Error("initializer failed: " + what + ": " + io_error_str(res.f0));
 }
 
 // ───────────────────────── 하이브리드 수 표현 헬퍼
@@ -117,6 +119,9 @@ function str_bytes(o) {
 export function lean_mark_persistent(o) {
   if (typeof o !== "object" || o === null || o.rc === Infinity) return;
   o.rc = Infinity;
+  if (o.n !== undefined) {
+    for (let i = 0; i < o.n; i++) lean_mark_persistent(o["f" + i]); // 콜드 경로 — 계산 키 허용
+  }
   if (o.f) for (const x of o.f) lean_mark_persistent(x);
   if (o.args) for (const x of o.args) lean_mark_persistent(x);
   if (o.v !== undefined) lean_mark_persistent(o.v);
@@ -133,15 +138,37 @@ export function lean_dec_ref(o) {
   if (--o.rc !== 0) return;
   let stack = null;
   for (;;) {
-    const kids = o.f ?? o.args;
-    if (kids !== undefined) {
-      for (let i = 0; i < kids.length; i++) {
-        const c = kids[i];
+    const n = o.n;
+    if (n !== undefined) {
+      // ctor 고정 슬롯: 소형 arity는 언롤된 fallthrough switch로 순회한다
+      // ("f"+i 문자열 키 생성이 hot path에 끼는 것을 피한다)
+      if (n > 8) {
+        for (let i = 8; i < n; i++) {
+          const c = o["f" + i];
+          if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
+        }
+      }
+      switch (n > 8 ? 8 : n) {
+        case 8: { const c = o.f7; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 7: { const c = o.f6; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 6: { const c = o.f5; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 5: { const c = o.f4; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 4: { const c = o.f3; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 3: { const c = o.f2; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 2: { const c = o.f1; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+        case 1: { const c = o.f0; if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c); }
+      }
+    } else {
+      const kids = o.f ?? o.args;
+      if (kids !== undefined) {
+        for (let i = 0; i < kids.length; i++) {
+          const c = kids[i];
+          if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
+        }
+      } else if (o.v !== undefined) {
+        const c = o.v;
         if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
       }
-    } else if (o.v !== undefined) {
-      const c = o.v;
-      if (typeof c === "object" && --c.rc === 0) (stack ??= []).push(c);
     }
     if (stack === null || stack.length === 0) return;
     o = stack.pop();
@@ -190,18 +217,19 @@ export function lean_apply(c, args) {
 // ───────────────────────── IO 결과 (EST.Out: ok/error 각 1필드)
 
 export function lean_io_result_mk_ok(v) {
-  return { t: 0, rc: 1, f: [v] };
+  return { t: 0, rc: 1, n: 1, f0: v };
 }
 export function lean_io_result_mk_error(e) {
-  return { t: 1, rc: 1, f: [e] };
+  return { t: 1, rc: 1, n: 1, f0: e };
 }
 
 function io_error_str(e) {
   // IO.Error의 정확한 렌더링 대신 최선의 근사: 첫 문자열 필드를 찾는다
-  if (typeof e === "object" && e.f) {
-    for (const x of e.f) {
+  if (typeof e === "object" && e.n !== undefined) {
+    for (let i = 0; i < e.n; i++) {
+      const x = e["f" + i];
       if (typeof x === "object" && x.s !== undefined) return x.s;
-      if (typeof x === "object" && x.f) {
+      if (typeof x === "object" && x.n !== undefined) {
         const inner = io_error_str(x);
         if (inner !== "<unknown IO.Error>") return inner;
       }
@@ -211,16 +239,16 @@ function io_error_str(e) {
 }
 
 export function lean_io_result_show_error(res) {
-  host.stderr("uncaught IO error: " + io_error_str(res.f[0]) + "\n");
+  host.stderr("uncaught IO error: " + io_error_str(res.f0) + "\n");
 }
 
 function mk_user_error(msg) {
   // IO.Error.userError는 마지막 생성자(문자열 1필드) — cidx는 IOError.lean 정의 순서에 따름
-  return { t: 18, rc: 1, f: [lean_mk_string(msg)] };
+  return { t: 18, rc: 1, n: 1, f0: lean_mk_string(msg) };
 }
 
 export function lean_mk_io_user_error(s) {
-  return { t: 18, rc: 1, f: [s] };
+  return { t: 18, rc: 1, n: 1, f0: s };
 }
 
 // ───────────────────────── 호스트 IO (Node 기본, 브라우저는 set_host로 주입)
@@ -313,21 +341,19 @@ function mk_closure(fn, arity) {
 
 function mk_stream(fd) {
   const s = {
-    t: 0, rc: 1,
-    f: [
-      mk_closure((_w) => lean_io_result_mk_ok(0), 1), // flush
-      mk_closure((_n, _w) => lean_io_result_mk_error(mk_user_error("Stream.read: not supported")), 2),
-      mk_closure((_b, _w) => lean_io_result_mk_error(mk_user_error("Stream.write: not supported")), 2),
-      mk_closure((_w) => {
-        if (fd !== 0) return lean_io_result_mk_error(mk_user_error("getLine on output stream"));
-        return lean_io_result_mk_ok(lean_mk_string(host.getLine()));
-      }, 1), // getLine
-      mk_closure((s, _w) => {
-        (fd === 2 ? host.stderr : host.stdout)(s.s);
-        return lean_io_result_mk_ok(0);
-      }, 2), // putStr
-      mk_closure((_w) => (host.isTty(fd) ? 1 : 0), 1), // isTty : BaseIO — 값 직접 반환
-    ],
+    t: 0, rc: 1, n: 6,
+    f0: mk_closure((_w) => lean_io_result_mk_ok(0), 1), // flush
+    f1: mk_closure((_n, _w) => lean_io_result_mk_error(mk_user_error("Stream.read: not supported")), 2),
+    f2: mk_closure((_b, _w) => lean_io_result_mk_error(mk_user_error("Stream.write: not supported")), 2),
+    f3: mk_closure((_w) => {
+      if (fd !== 0) return lean_io_result_mk_error(mk_user_error("getLine on output stream"));
+      return lean_io_result_mk_ok(lean_mk_string(host.getLine()));
+    }, 1), // getLine
+    f4: mk_closure((s, _w) => {
+      (fd === 2 ? host.stderr : host.stdout)(s.s);
+      return lean_io_result_mk_ok(0);
+    }, 2), // putStr
+    f5: mk_closure((_w) => (host.isTty(fd) ? 1 : 0), 1), // isTty : BaseIO — 값 직접 반환
   };
   // 전역 캐시가 계속 들고 있으므로 persistent — 호출자들의 dec에 죽지 않는다
   lean_mark_persistent(s);
@@ -863,7 +889,7 @@ export function lean_string_utf8_get_opt(a, pos) {
   const b = str_bytes(a);
   const i = Number(pos);
   if (i >= b.length) return 0; // Option.none
-  return { t: 1, rc: 1, f: [utf8_cp(b, i)] };
+  return { t: 1, rc: 1, n: 1, f0: utf8_cp(b, i) };
 }
 
 export function lean_string_utf8_get_bang(a, pos) {
@@ -935,7 +961,7 @@ export function lean_string_data(a) {
     i += cp > 0xffff ? 2 : 1;
   }
   let l = 0;
-  for (let i = cps.length - 1; i >= 0; i--) l = { t: 1, rc: 1, f: [cps[i], l] };
+  for (let i = cps.length - 1; i >= 0; i--) l = { t: 1, rc: 1, n: 2, f0: cps[i], f1: l };
   return l;
 }
 
@@ -943,8 +969,8 @@ export function lean_string_mk(l) {
   // List Char → String
   let s = "";
   while (typeof l === "object") {
-    s += String.fromCodePoint(l.f[0]);
-    l = l.f[1];
+    s += String.fromCodePoint(l.f0);
+    l = l.f1;
   }
   return lean_mk_string(s);
 }
@@ -1174,7 +1200,7 @@ export function lean_array_mk(l) {
   // 셀이 공유 상태면 원소·다음 셀을 inc해 리스트 쪽 참조를 유지)
   const f = [];
   while (typeof l === "object") {
-    const e = l.f[0], next = l.f[1];
+    const e = l.f0, next = l.f1;
     f.push(e);
     if (l.rc === 1) l.rc = 0;
     else {
@@ -1190,7 +1216,7 @@ export function lean_array_mk(l) {
 export function lean_array_data(a) {
   // Array → List (배열은 owned로 소비 — 죽으면 원소가 이동, 공유면 원소 inc)
   let l = 0;
-  for (let i = a.f.length - 1; i >= 0; i--) l = { t: 1, rc: 1, f: [a.f[i], l] };
+  for (let i = a.f.length - 1; i >= 0; i--) l = { t: 1, rc: 1, n: 2, f0: a.f[i], f1: l };
   if (a.rc === 1) a.rc = 0;
   else {
     a.rc--;
