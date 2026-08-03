@@ -81,21 +81,38 @@ function l_count(x_1, x_2) {
   `RT.*` 호출 대신 연산자 식으로 방출한다 (`Externs.inlineJs?` — C에서 `lean.h`의
   `static inline`이 공짜로 받는 인라이닝의 대응물). dec도 카운터 감소를 호출 지점에
   인라인하고, rc가 0에 닿은 객체만 `RT.lean_free`로 들어간다.
+  소형 extern 중 일부(배열 push/uset/fswap, Nat·USize 덧셈/뺄셈)는 **fast path +
+  fallback** 꼴로 인라인한다: 흔한 경우(양쪽 Number이고 결과가 안전 범위, 배열 rc === 1)만
+  방출하고 나머지는 같은 `RT.*` 함수로 넘긴다 — 가드만 맞으면 의미 일치가 자명하다.
 - **fdecl 인트린식 오버라이드**: 기계 번역이 병목으로 측정된 stdlib 함수는 IR 본문 대신
-  runtime.js의 네이티브 구현으로 위임한다 (`Externs.fdeclOverride`, 현재
-  `IO.FS.Handle.lines` — 통읽기 + 분할 + UTF-8 바이트 뷰 부착). extern과 같은 규약
-  (owned 인자, 관찰 동작 일치)을 지켜야 하며 difftest가 감시한다. 커버리지는 프로파일 주도.
+  runtime.js의 네이티브 구현으로 위임한다 (`Externs.fdeclOverride`). extern과 같은 규약
+  (owned 인자, 관찰 동작 일치)을 지켜야 하며 `T06Intrinsic` difftest가 감시한다.
+  커버리지는 프로파일 주도 — 현재:
+  - `IO.FS.Handle.lines` — 통읽기 + 분할, 줄마다 범위 지정 디코드 + UTF-8 바이트 뷰 부착
+  - `Array.append._redArg` — Lean 정의(`bs.foldl push as`)의 원소별 fold + push를
+    벌크 연산 하나로. 그 IR의 차용 추론(dst owned, src borrowed)에 맞춰야 한다
+  - `String.Slice.trimAscii` — skipWhile/revSkipWhile의 중간 Slice 없이 바이트 직접 훑기
 
 ## 한계 (phase 5 후보)
 
 - `Task`/스레드, `struct`/`union` IRType, `reset`/`reuse` 미지원 (플랜의 비목표 — 마주치면 즉시 에러)
-- 네이티브 대비 ~2.05× (솔버 세션 0.41s → 0.84s, Node). 한때 ~9×였던 것을
+- 네이티브 대비 ~2.2× (솔버 세션 0.34s → 0.74s, Node). 한때 ~9×였던 것을
   (1) dec의 자식 재귀 감소 + C ABI 소유권 규약(rc===1 fast path 복원),
   (2) Nat/Int/USize 하이브리드 표현(2^53 이하 Number), (3) 공유 TextEncoder/Decoder·
   무할당 UTF-8 경로, (4) 파일 입력·extract의 UTF-8 바이트 캐시 전파(zero-copy 뷰),
-  (5) 소형 extern·dec 인라인, (6) `Handle.lines` 네이티브 오버라이드,
-  (7) ctor 고정 슬롯(할당 반감)으로 줄였다. 남은 격차는 대부분 순수 함수형
-  할당 패턴의 GC 비용 (프로파일상 GC ~26%)
+  (5) 소형 extern·dec 인라인, (6) fdecl 인트린식(`Handle.lines`, `Array.append`,
+  `Slice.trimAscii`), (7) ctor 고정 슬롯(할당 반감)으로 줄였다.
+  남은 격차는 대부분 순수 함수형 할당 패턴의 GC 비용 (프로파일상 GC ~29%, `lean_free` ~10%).
+  측정해 보고 **버린** 것들도 남겨 둔다 — 재시도 비용이 크다:
+  - Lean Array를 `class extends Array`로 (할당 3→2): 배열에 이름 있는 프로퍼티가 붙으면
+    느려져 **3.3배 손해**
+  - 소형 ctor를 공통 슬롯 수까지 패딩해 `lean_free`의 히든 클래스를 통일: IC 이득과
+    메모리 증가가 상쇄돼 **차이 없음** (5종 → 1종이면 프로브 6.4ns → 2.8ns이지만,
+    `lean_free`의 실제 비용은 대부분 캐시 미스라 지배적이지 않다)
+  - 조인 포인트 디스패치(`while(true) switch(__b)`)를 구조화 루프로: 마이크로벤치 7%,
+    실제 기여 ~1% — 방출기 복잡도에 비해 이득 없음
+  - `lean_free`의 순회 스택을 전역 재사용으로: 스택 할당은 호출 4.69M회 중 388k회뿐이라
+    **차이 없음** (대신 최대 깊이가 배열 길이만큼 커져 유지 비용만 생긴다)
 - 해시가 C 런타임과 다르다 (`lean_string_hash`, `lean_uint64_mix_hash`) — HashMap
   순회 순서에 의존해 출력하는 프로그램은 네이티브와 diff가 날 수 있다
 - `mk_user_error`의 cidx 18은 IOError.lean 정의 순서 하드코딩 — 툴체인 업 시 재확인
