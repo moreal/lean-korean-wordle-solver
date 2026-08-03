@@ -225,15 +225,27 @@ def emitVDecl (z : VarId) (t : IRType) (e : IR.Expr) : M Unit := do
 자식 rc가 부풀어 rc === 1 제자리 갱신 fast path가 죽는다 (qsort가 O(n²)이 되는 식).
 `checked`면 스칼라 가능성이 있어 typeof 검사가 필요. -/
 def emitRC (x : VarId) (op : String) (n : Nat) (checked : Bool) : M Unit := do
-  let upd :=
-    if op == "+" then
-      if n == 1 then s!"{vname x}.rc++" else s!"{vname x}.rc += {n}"
+  -- dec는 카운터 감소를 호출 지점에 인라인한다: 방출 지점은 대개 한 가지 ctor 형태만
+  -- 보므로 rc 접근이 단형이고, 살아남는 흔한 경우에 함수 호출이 없다. 0에 닿은
+  -- 객체의 자식 해제만 RT.lean_free가 맡는다.
+  if op == "+" then
+    let upd := if n == 1 then s!"{vname x}.rc++" else s!"{vname x}.rc += {n}"
+    if checked then
+      emitLn s!"if (typeof {vname x} === \"object\") {upd};"
     else
-      if n == 1 then s!"RT.lean_dec_ref({vname x})" else s!"RT.lean_dec_ref_n({vname x}, {n})"
-  if checked then
-    emitLn s!"if (typeof {vname x} === \"object\") {upd};"
+      emitLn s!"{upd};"
   else
-    emitLn s!"{upd};"
+    if n == 1 then
+      if checked then
+        emitLn s!"if (typeof {vname x} === \"object\" && --{vname x}.rc === 0) RT.lean_free({vname x});"
+      else
+        emitLn s!"if (--{vname x}.rc === 0) RT.lean_free({vname x});"
+    else
+      let call := s!"RT.lean_dec_ref_n({vname x}, {n})"
+      if checked then
+        emitLn s!"if (typeof {vname x} === \"object\") {call};"
+      else
+        emitLn s!"{call};"
 
 mutual
 

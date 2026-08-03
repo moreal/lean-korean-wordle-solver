@@ -135,7 +135,13 @@ export function lean_is_exclusive(o) {
 
 // 명시적 스택 순회 — 긴 List 해제 시 호출 스택 오버플로를 피한다 (C 런타임의 todo 리스트와 동일)
 export function lean_dec_ref(o) {
-  if (--o.rc !== 0) return;
+  if (--o.rc === 0) lean_free(o);
+}
+
+// rc가 이미 0에 닿은 객체의 자식 rc를 재귀 감소시킨다 (C의 lean_free_object에 대응).
+// 방출 코드의 dec는 카운터 감소를 호출 지점에 인라인하고(사이트별 단형 접근),
+// 죽은 객체에 대해서만 여기로 들어온다.
+export function lean_free(o) {
   let stack = null;
   for (;;) {
     const n = o.n;
