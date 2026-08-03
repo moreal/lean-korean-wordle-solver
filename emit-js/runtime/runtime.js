@@ -392,6 +392,47 @@ export function lean_io_prim_handle_get_line(hobj) {
   }
 }
 
+// IO.FS.Handle.lines의 네이티브 구현 (fdecl 인트린식 오버라이드 — Externs.fdeclOverride).
+// v4.31 Init.System.IO의 Lean 정의와 의미론이 정확히 일치해야 한다:
+//   - getLine이 ""(EOF)이면 종료
+//   - 줄이 \n으로 끝나면 \n 제거, 남은 끝이 \r이면 그것도 제거, push 후 계속
+//   - \n 없이 끝나는 마지막 줄은 그대로(\r 유지) push 후 종료
+// 줄마다 getLine을 도는 대신 남은 스트림을 통째로 읽어 분할하고, 각 줄 문자열에
+// UTF-8 바이트 뷰를 캐시로 부착한다 (이후 trim/Pos 연산의 재인코딩 제거).
+export function lean_emitjs_handle_lines(hobj, _w) {
+  try {
+    const h = hobj.h;
+    const chunks = [h.buf];
+    while (!h.eof) {
+      const chunk = Buffer.alloc(262144);
+      const n = _fs().readSync(h.fd, chunk, 0, chunk.length, null);
+      if (n === 0) h.eof = true;
+      else chunks.push(chunk.subarray(0, n));
+    }
+    const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    h.buf = Buffer.alloc(0);
+    const f = [];
+    let start = 0;
+    for (;;) {
+      const nl = buf.indexOf(10, start);
+      if (nl < 0) break;
+      let end = nl;
+      if (end > start && buf[end - 1] === 13) end--; // \r\n → \r까지 제거
+      const line = buf.subarray(start, end);
+      f.push(mk_string_with_bytes(line.toString("utf8"), line));
+      start = nl + 1;
+    }
+    if (start < buf.length) {
+      const line = buf.subarray(start);
+      f.push(mk_string_with_bytes(line.toString("utf8"), line));
+    }
+    lean_dec(hobj); // h는 owned로 소비 (Handle은 자식이 없다)
+    return lean_io_result_mk_ok({ t: 246, rc: 1, f });
+  } catch (e) {
+    return lean_io_result_mk_error(mk_user_error(e.message));
+  }
+}
+
 export function lean_io_prim_handle_put_str(hobj, s) {
   try {
     const buf = Buffer.from(s.s, "utf8");

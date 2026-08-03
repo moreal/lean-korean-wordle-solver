@@ -287,6 +287,15 @@ end
 값 자체는 드라이버가 `var l_...` 전역 + init 체인으로 연결한다 (§4.8). -/
 def emitFnDecl (d : Decl) : M Unit := do
   let .fdecl f xs _ body _ := d | return ()
+  -- 인트린식 오버라이드: IR 본문 대신 runtime.js 구현으로 위임하는 래퍼 (fap/pap 양쪽 커버)
+  if let some sym := Externs.fdeclOverride f then
+    modify fun st => { st with used := st.used.insert f sym }
+    let params := ", ".intercalate (xs.toList.map (vname ·.x))
+    if xs.isEmpty then
+      emitLn s!"function {initFnName f}() \{ return RT.{sym}(); }"
+    else
+      emitLn s!"function {jsName f}({params}) \{ return RT.{sym}({params}); }"
+    return
   let jps := collectJPs body
   if jps.any (·.1 == 0) then throw s!"join point with index 0 in '{f}' (label 0 is the entry)"
   let jpMap : Std.HashMap Nat (Array Param) :=

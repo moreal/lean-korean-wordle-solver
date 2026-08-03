@@ -20,6 +20,21 @@ def jsOverride (n : Name) : Option String :=
   match n with
   | _ => none
 
+/-- fdecl 인트린식 오버라이드: IR 본문을 기계 번역하는 대신 runtime.js의 네이티브 JS
+구현으로 통째로 대체할 stdlib 함수들. 방출기는 본문 대신 위임 래퍼를 방출하고,
+드라이버는 본문의 참조를 도달성 폐포에서 제외한다.
+
+extern과 동일한 규약이 적용된다: RC 소유권(인자는 owned), 관찰 동작(결과·에러)이
+원본 Lean 정의와 정확히 일치해야 한다 (difftest가 감시). 커버리지는 프로파일 주도 —
+기계 번역된 코드가 병목으로 측정된 것만 추가한다. -/
+def fdeclOverride (n : Name) : Option String :=
+  match n with
+  -- 줄 단위 getLine 루프(Buffer 이어붙이기 + 줄마다 디코드)를 통읽기 + 분할로 대체.
+  -- v4.31 Init.System.IO의 의미론: \n으로 끝나면 \n(직전 \r 포함) 제거 후 push,
+  -- \n 없이 끝나는 마지막 줄은 그대로 push, 빈 getLine(EOF)이면 종료.
+  | `IO.FS.Handle.lines => some "lean_emitjs_handle_lines"
+  | _ => none
+
 /-- 소형 extern의 방출 시점 인라인 — C 백엔드에서 `lean.h`의 `static inline`이 공짜로
 받는 인라이닝의 JS 대응물. `fap` 호출 지점에서 `RT.*` 호출 대신 연산자 식을 방출한다.
 

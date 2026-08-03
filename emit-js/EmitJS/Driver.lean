@@ -83,7 +83,10 @@ partial def reachableClosure (env : Environment) (roots : Array Name) : Reachabl
     | none => r := { r with unresolved := r.unresolved.push (n, "no IR decl found") }
     | some d =>
       r := { r with declMap := r.declMap.insert n d }
-      if isInitStub d then
+      if (Externs.fdeclOverride n).isSome then
+        -- 인트린식 오버라이드: 본문을 방출하지 않으므로 본문의 참조도 따라가지 않는다
+        pure ()
+      else if isInitStub d then
         match findInitFn env n with
         | some fn =>
           r := { r with initFns := r.initFns.insert n fn }
