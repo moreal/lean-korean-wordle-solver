@@ -65,6 +65,13 @@ export function lean_mk_string(s) {
   return { t: 249, rc: 1, s, b: null };
 }
 
+// 바이트 표현을 이미 아는 곳(파일 입력, extract)에서 캐시를 미리 채워 재인코딩을 없앤다.
+// b는 뷰여도 된다 — 문자열은 b를 절대 변경하지 않는다. 대신 뷰는 부모 버퍼를 살려두므로
+// (거대 문자열의 조각을 오래 보관하는 병리적 경우) 메모리 유지 비용이 있을 수 있다.
+function mk_string_with_bytes(s, b) {
+  return { t: 249, rc: 1, s, b };
+}
+
 // TextEncoder/TextDecoder는 상태가 없으므로 전역 1개를 재사용한다
 // (호출마다 만들면 사전 로드 같은 대량 문자열 경로가 수백 ms 느려진다).
 const UTF8_ENC = new TextEncoder();
@@ -352,16 +359,18 @@ export function lean_io_prim_handle_mk(path, mode) {
   }
 }
 
-function handle_getline(h) {
+// 줄의 UTF-8 바이트 슬라이스를 돌려준다 (\n 포함, EOF면 빈 슬라이스).
+// 반환 뷰가 참조하는 버퍼는 이후 다시 쓰이지 않으므로(concat이 새 버퍼를 만든다) 안전하다.
+function handle_getline_bytes(h) {
   for (;;) {
     const nl = h.buf.indexOf(10);
     if (nl >= 0) {
-      const line = h.buf.subarray(0, nl + 1).toString("utf8");
+      const line = h.buf.subarray(0, nl + 1);
       h.buf = h.buf.subarray(nl + 1);
       return line;
     }
     if (h.eof) {
-      const line = h.buf.toString("utf8");
+      const line = h.buf;
       h.buf = Buffer.alloc(0);
       return line;
     }
@@ -374,7 +383,10 @@ function handle_getline(h) {
 
 export function lean_io_prim_handle_get_line(hobj) {
   try {
-    return lean_io_result_mk_ok(lean_mk_string(handle_getline(hobj.h)));
+    // 파일 내용은 이미 UTF-8 — 디코드한 문자열에 원본 바이트를 캐시로 부착해
+    // 이후 바이트 단위 연산(trim, Pos 계산)의 재인코딩을 없앤다.
+    const b = handle_getline_bytes(hobj.h);
+    return lean_io_result_mk_ok(mk_string_with_bytes(b.toString("utf8"), b));
   } catch (e) {
     return lean_io_result_mk_error(mk_user_error(e.message));
   }
@@ -866,7 +878,9 @@ export function lean_string_utf8_extract(a, start, stop) {
   const b = str_bytes(a);
   const i = Number(start), j = Number(stop);
   if (i >= j || i >= b.length) return lean_mk_string("");
-  return lean_mk_string(utf8_slice_to_str(b, i, Math.min(j, b.length)));
+  const jc = Math.min(j, b.length);
+  // 부분 문자열의 바이트는 부모 캐시의 뷰 그대로 — 재인코딩 없이 물려준다
+  return mk_string_with_bytes(utf8_slice_to_str(b, i, jc), b.subarray(i, jc));
 }
 
 export function lean_string_data(a) {
@@ -996,7 +1010,8 @@ export function lean_string_to_utf8(s) {
 }
 
 export function lean_string_from_utf8(b) {
-  return lean_mk_string(UTF8_DEC.decode(Uint8Array.from(b.f)));
+  const u8 = Uint8Array.from(b.f);
+  return mk_string_with_bytes(UTF8_DEC.decode(u8), u8);
 }
 
 export function lean_string_from_utf8_unchecked(b) { return lean_string_from_utf8(b); }
