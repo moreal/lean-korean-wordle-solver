@@ -39,20 +39,21 @@ CLI 옵션: `--path dir`(olean 검색 경로) · `--root name`(도달성 루트,
 | `EmitJS/Externs.lean` | extern 해석 오버라이드 테이블 (현재 비어 있음 — 표준 엔트리로 전부 해결됨) |
 | `runtime/runtime.js` | `lean_object` 대응 객체 모델, Nat/Int/USize(2^53 이하 Number·초과 BigInt 하이브리드), String(UTF-8 바이트 의미론), Array(RC=1 제자리 갱신), 클로저 apply, IO 스트림/파일(Node 동기), 브라우저 주입점(`set_host`) |
 
-방출 예 (`count` — 자기 꼬리 재귀가 루프로 흡수된 실제 출력):
+방출 예 (`count` — 자기 꼬리 재귀가 루프로 흡수되고, 비교 extern이 연산자로
+인라인되고, dec가 호출 지점에 인라인된 실제 출력):
 
 ```js
 function l_count(x_1, x_2) {
   while (true) {
-    var x_3 = 0n;
-    var x_4 = RT.lean_nat_dec_eq(x_1, x_3);
+    var x_3 = 0;
+    var x_4 = x_1 == x_3 ? 1 : 0;
     switch (x_4) {
     case 1: {
-      if (typeof x_1 === "object") x_1.rc--;
+      if (typeof x_1 === "object" && --x_1.rc === 0) RT.lean_free(x_1);
       return x_2;
     }
     default: {
-      var x_5 = 1n;
+      var x_5 = 1;
       var x_6 = RT.lean_nat_sub(x_1, x_5);
       ...
       x_1 = x_6; x_2 = x_7;
@@ -72,14 +73,32 @@ function l_count(x_1, x_2) {
   `.olean` 본체가 아닌 별도 `.ir` 파트에 있다 — `importModules`의 기본
   `level := .private`가 이를 로드하므로, 인터프리터와 같은 순서(`getModuleIREntries` →
   `getModuleEntries`)로 검색해 stdlib 본문까지 얻는다.
+- **ctor는 고정 슬롯**: 플랜 §4.1의 `{t, rc, f: [fields]}` 대신 `{t, rc, n, f0, f1, …}`
+  (객체+배열 2할당 → 1할당). `n`은 객체 필드 수(자식 순회 범위), 스칼라 usize/ssize
+  슬롯은 `n` 이후 인덱스에 할당 시점 0으로 미리 채워 히든 클래스를 고정한다.
+  가변 길이인 Array/ByteArray/클로저만 배킹 배열을 유지한다.
+- **소형 extern은 방출 시점 인라인**: 비교·변환·비트 연산 등 한 줄짜리 extern은
+  `RT.*` 호출 대신 연산자 식으로 방출한다 (`Externs.inlineJs?` — C에서 `lean.h`의
+  `static inline`이 공짜로 받는 인라이닝의 대응물). dec도 카운터 감소를 호출 지점에
+  인라인하고, rc가 0에 닿은 객체만 `RT.lean_free`로 들어간다.
+- **fdecl 인트린식 오버라이드**: 기계 번역이 병목으로 측정된 stdlib 함수는 IR 본문 대신
+  runtime.js의 네이티브 구현으로 위임한다 (`Externs.fdeclOverride`, 현재
+  `IO.FS.Handle.lines` — 통읽기 + 분할 + UTF-8 바이트 뷰 부착). extern과 같은 규약
+  (owned 인자, 관찰 동작 일치)을 지켜야 하며 difftest가 감시한다. 커버리지는 프로파일 주도.
 
 ## 한계 (phase 5 후보)
 
 - `Task`/스레드, `struct`/`union` IRType, `reset`/`reuse` 미지원 (플랜의 비목표 — 마주치면 즉시 에러)
-- 네이티브 대비 ~2.5× (솔버 세션 0.46s → 1.16s, Node). 한때 ~9×였던 것을
+- 네이티브 대비 ~2.05× (솔버 세션 0.41s → 0.84s, Node). 한때 ~9×였던 것을
   (1) dec의 자식 재귀 감소 + C ABI 소유권 규약(rc===1 fast path 복원),
   (2) Nat/Int/USize 하이브리드 표현(2^53 이하 Number), (3) 공유 TextEncoder/Decoder·
-  무할당 UTF-8 경로로 줄였다. 남은 격차는 대부분 순수 함수형 할당 패턴의 GC 비용
+  무할당 UTF-8 경로, (4) 파일 입력·extract의 UTF-8 바이트 캐시 전파(zero-copy 뷰),
+  (5) 소형 extern·dec 인라인, (6) `Handle.lines` 네이티브 오버라이드,
+  (7) ctor 고정 슬롯(할당 반감)으로 줄였다. 남은 격차는 대부분 순수 함수형
+  할당 패턴의 GC 비용 (프로파일상 GC ~26%)
+- 해시가 C 런타임과 다르다 (`lean_string_hash`, `lean_uint64_mix_hash`) — HashMap
+  순회 순서에 의존해 출력하는 프로그램은 네이티브와 diff가 날 수 있다
+- `mk_user_error`의 cidx 18은 IOError.lean 정의 순서 하드코딩 — 툴체인 업 시 재확인
 - 상호 꼬리 호출은 스택을 소모 (트램폴린 모드 미구현)
 - `Float` 포매팅 등 일부 extern은 C와 출력이 다를 수 있음 (미사용 경로)
 - IO는 동기 Node API 기준. 브라우저에서 파일 IO가 필요하면 `RT.set_host`로 주입
