@@ -1,0 +1,108 @@
+name: Deploy EmitJS web demo to GitHub Pages
+
+# WebJS.lean → EmitJS 백엔드로 JS를 방출해(scripts/emit-web.sh) 정적 사이트를 만들고
+# GitHub Pages 에 배포한다. 서버 없이 브라우저 안에서 솔버가 전부 돌아간다.
+#
+# 사전 준비: 저장소 Settings → Pages → Build and deployment → Source 를
+#           "GitHub Actions" 로 바꿔 두어야 배포가 성공한다.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 배포는 한 번에 하나만. 진행 중인 배포를 취소하지는 않는다.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        # v7.0.1 — https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # elan 이 받아 두는 Lean 툴체인(v4.31.0)은 크고 느리므로 별도 키로 캐시한다.
+      - name: Cache Lean toolchain (elan)
+        # v6.1.0 — https://github.com/actions/cache/tree/55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain') }}
+
+      # 루트 패키지와 emit-js 컴파일러의 lake 산출물. 커밋마다 새로 저장하되
+      # restore-keys 로 직전 커밋 캐시를 물려받아 증분 빌드가 되게 한다.
+      - name: Cache Lake build outputs
+        # v6.1.0 — https://github.com/actions/cache/tree/55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            .lake
+            emit-js/.lake
+          key: lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'emit-js/lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'emit-js/lake-manifest.json') }}-
+
+      # 빌드는 scripts/emit-web.sh 가 직접 하므로 elan 설치 용도로만 쓴다.
+      # (.lake 캐시는 위 스텝이 두 패키지 몫을 함께 다루므로 액션 캐시는 끈다.)
+      - name: Install elan
+        # v1.5.0 — https://github.com/leanprover/lean-action/tree/38fbc41a8c28c4cbaec22d7f7de508ec2e7c0dd9
+        uses: leanprover/lean-action@38fbc41a8c28c4cbaec22d7f7de508ec2e7c0dd9
+        with:
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+
+      - name: Fetch word list
+        run: ./scripts/fetch-words.sh
+
+      - name: Emit JS bundle (WebJS.lean → web/emitjs/)
+        run: ./scripts/emit-web.sh
+
+      # emitjs.html 이 사이트 루트가 되도록 index.html 로 옮겨 담는다.
+      # (web/index.html 은 Std.Http 서버용이라 /api/* 가 없는 Pages 에서는 못 쓴다.)
+      # 자산 참조는 전부 상대 경로라 /<repo>/ 하위 경로에서도 그대로 동작한다.
+      #
+      # .nojekyll: Actions 방식 배포에서는 Jekyll 이 돌지 않아 사실상 무의미하지만,
+      # 나중에 브랜치 배포로 바꿔도 _ 로 시작하는 경로가 잘리지 않도록 남겨 둔다.
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp web/emitjs.html _site/index.html
+          cp -R web/emitjs _site/emitjs
+          touch _site/.nojekyll
+          ls -lRa _site
+
+      - name: Configure Pages
+        # v6.0.0 — https://github.com/actions/configure-pages/tree/45bfe0192ca1faeb007ade9deae92b16b8254a0d
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d
+
+      - name: Upload Pages artifact
+        # v5.0.0 — https://github.com/actions/upload-pages-artifact/tree/fc324d3547104276b827a68afc52ff2a11cc49c9
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: _site
+          # 기본값(false)이면 tar 가 --exclude=.[^/]* 로 점파일을 빼서
+          # .nojekyll 이 아티팩트에 들어가지 않는다.
+          include-hidden-files: "true"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        # v5.0.0 — https://github.com/actions/deploy-pages/tree/cd2ce8fcbc39b97be8ca5fce6e763baed58fa128
+        uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128
