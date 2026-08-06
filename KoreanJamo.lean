@@ -53,10 +53,26 @@ def decomposeChar (t : Tables) (c : Char) : Option (Array Char) :=
   else
     none
 
-/-- 단어 전체를 자모 열로 분해. 모든 문자가 한글 음절일 때만 `some`. -/
+/-- 한 음절의 자모를 **소유한 누적 배열에 직접** 이어 붙인다. 음절이 아니면 `none`.
+`decomposeChar`는 `cho[i] ++ jung[j]`에서 좌변이 persistent 테이블 행이라 매 글자
+복사·중간 배열·Option 셀을 만든다. 여기서는 좌변이 항상 전용(rc = 1) 누적 배열이라
+세 `++` 모두 제자리 push가 되어 글자당 힙 할당이 0이 된다 (사전 로드가 단어 수십만 개를
+지나는 경로 — JS 백엔드에서는 GC 부담, 네이티브에서는 malloc 부담이 같이 줄어든다). -/
+@[inline] def decomposeCharInto (t : Tables) (acc : Array Char) (c : Char) :
+    Option (Array Char) :=
+  let n := c.toNat
+  if 0xAC00 ≤ n && n ≤ 0xD7A3 then
+    let code := n - 0xAC00
+    some (((acc ++ t.cho[code / 588]!) ++ t.jung[(code % 588) / 28]!) ++ t.jong[code % 28]!)
+  else
+    none
+
+/-- 단어 전체를 자모 열로 분해. 모든 문자가 한글 음절일 때만 `some`.
+`toList` 없이 문자열을 직접 순회하고(글자당 cons 셀 제거), 결과는 누적 배열 하나다.
+`acc.bind`의 `some` 셀은 전용이라 reset/reuse가 제자리 재사용한다. -/
 def decompose (t : Tables) (w : String) : Option (Array Char) :=
-  w.toList.foldl (init := some #[]) fun acc c =>
-    acc.bind fun a => (decomposeChar t c).map (a ++ ·)
+  w.foldl (init := some (Array.mkEmpty (w.utf8ByteSize * 2 / 3))) fun acc c =>
+    acc.bind fun a => decomposeCharInto t a c
 
 /-- 자모 열을 표시용 문자열로 합친다 ("ㅁㅜㅅㅏㅇ"). -/
 def jamoStr (js : Array Char) : String :=

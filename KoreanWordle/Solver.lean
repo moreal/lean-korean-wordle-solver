@@ -14,9 +14,11 @@ structure Entry where
   uniq : Array Char
   deriving Repr
 
-/-- 등장 순서를 유지하며 중복 제거. 자모 열은 짧아 선형 탐색으로 충분하다. -/
+/-- 등장 순서를 유지하며 중복 제거. 자모 열은 짧아 선형 탐색으로 충분하다.
+초기값을 `#[]`(persistent 리터럴)로 주면 첫 push가 매번 복사를 만들므로,
+전용(rc=1) 빈 배열을 용량 힌트와 함께 새로 만든다 — 단어 수십만 개가 지나는 경로다. -/
 def distinct (js : Array Char) : Array Char :=
-  js.foldl (init := #[]) fun a c => if a.contains c then a else a.push c
+  js.foldl (init := Array.mkEmpty js.size) fun a c => if a.contains c then a else a.push c
 
 def Entry.ofWord? (t : Tables) (w : String) : Option Entry :=
   (KoreanJamo.decompose t w).map fun js => { word := w, jamo := js, uniq := distinct js }

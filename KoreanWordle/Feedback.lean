@@ -31,12 +31,14 @@ end Mark
 길이가 달라도 안전하다(`answer[i]?`, `guess[j]?`). -/
 def compute (guess answer : Array Char) : Array Mark := Id.run do
   -- 1차: strike로 소모되지 않은 정답 자모를 풀로 수집
-  let mut pool : Array Char := #[]
+  -- (`#[]` 초기값은 persistent라 첫 push가 복사를 만든다 — 후보마다 도는 경로이므로
+  --  전용 빈 배열을 용량 힌트와 함께 만든다. distinct의 주석 참조)
+  let mut pool : Array Char := Array.mkEmpty answer.size
   for j in [0:answer.size] do
     if guess[j]? != some answer[j]! then
       pool := pool.push answer[j]!
   -- 2차: strike는 그대로, 나머지는 풀에서 소모하며 ball/out
-  let mut acc : Array Mark := #[]
+  let mut acc : Array Mark := Array.mkEmpty guess.size
   for i in [0:guess.size] do
     let gc := guess[i]!
     if answer[i]? == some gc then
