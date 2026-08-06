@@ -89,11 +89,24 @@ function l_count(x_1, x_2) {
   소형 extern 중 일부(배열 push/uset/fswap, Nat·USize 덧셈/뺄셈)는 **fast path +
   fallback** 꼴로 인라인한다: 흔한 경우(양쪽 Number이고 결과가 안전 범위, 배열 rc === 1)만
   방출하고 나머지는 같은 `RT.*` 함수로 넘긴다 — 가드만 맞으면 의미 일치가 자명하다.
+- **문자열은 바이트-우선(지연 UTF-16)**: 플랜 §4.3의 "JS 문자열 + 지연 UTF-8 캐시"를
+  뒤집어 `{s: string|null, buf: Uint8Array|null, off, len}`으로 표현한다. 파일에서 태어난
+  문자열은 `s = null`이고 `buf/off/len`이 정본 — trim·비교·정렬·분해는 전부 바이트로
+  수행되고, UTF-16 투영(`S()`)은 실제 출력될 때만 디코드된다. 부분 문자열(`extract`)은
+  부모 `buf` 공유 + 오프셋 산술이라 **뷰 객체조차 만들지 않는다**. 사전 로드처럼
+  "수십만 줄을 읽되 극소수만 출력"하는 경로에서 디코드가 O(출력)으로 준다.
+  방출기의 인라인 문자열 동등 비교도 `s !== null` 가드 + `RT` 폴백 꼴이다.
+- **inc/dec 융합**: `case`의 `.ctor` alt에서 `proj 전체 + inc(각 필드) + dec(부모)`
+  사슬은 부모가 전용(rc === 1)일 때 자식 inc가 `lean_free`의 자식 dec와 정확히
+  상쇄되므로 `rc = 0`(죽음 표시)만 남기고 전부 생략한다. C 백엔드는 free가 메모리를
+  반납해야 해서 못 하는 최적화 — 여기서는 해제가 GC 몫이라 순변화 0이면 순회를 건너뛴다.
+  공유 상태(rc > 1)는 원래 의미 그대로 방출된다.
 - **fdecl 인트린식 오버라이드**: 기계 번역이 병목으로 측정된 stdlib 함수는 IR 본문 대신
   runtime.js의 네이티브 구현으로 위임한다 (`Externs.fdeclOverride`). extern과 같은 규약
   (owned 인자, 관찰 동작 일치)을 지켜야 하며 `T06Intrinsic` difftest가 감시한다.
   커버리지는 프로파일 주도 — 현재:
-  - `IO.FS.Handle.lines` — 통읽기 + 분할, 줄마다 범위 지정 디코드 + UTF-8 바이트 뷰 부착
+  - `IO.FS.Handle.lines` — 통읽기 + 분할, 파일 전체를 1회 정규화한 `buf`를 모든 줄
+    문자열이 off/len으로 공유 (줄당 디코드도 뷰 객체도 없음)
   - `Array.append._redArg` — Lean 정의(`bs.foldl push as`)의 원소별 fold + push를
     벌크 연산 하나로. 그 IR의 차용 추론(dst owned, src borrowed)에 맞춰야 한다
   - `String.Slice.trimAscii` — skipWhile/revSkipWhile의 중간 Slice 없이 바이트 직접 훑기
@@ -131,14 +144,22 @@ JS에는 꼬리 호출 제거가 없다. 자기 꼬리 재귀는 방출기가 �
 ## 한계 (phase 5 후보)
 
 - `Task`/스레드, `struct`/`union` IRType, `reset`/`reuse` 미지원 (플랜의 비목표 — 마주치면 즉시 에러)
-- 네이티브 대비 ~2.2× (솔버 세션 0.34s → 0.74s, Node). 한때 ~9×였던 것을
-  (1) dec의 자식 재귀 감소 + C ABI 소유권 규약(rc===1 fast path 복원),
+- 네이티브 대비 ~1.9× (솔버 세션, 365k 사전: 네이티브 298ms vs Node 567ms). 한때
+  ~9×였던 것을 (1) dec의 자식 재귀 감소 + C ABI 소유권 규약(rc===1 fast path 복원),
   (2) Nat/Int/USize 하이브리드 표현(2^53 이하 Number), (3) 공유 TextEncoder/Decoder·
-  무할당 UTF-8 경로, (4) 파일 입력·extract의 UTF-8 바이트 캐시 전파(zero-copy 뷰),
-  (5) 소형 extern·dec 인라인, (6) fdecl 인트린식(`Handle.lines`, `Array.append`,
-  `Slice.trimAscii`), (7) ctor 고정 슬롯(할당 반감)으로 줄였다.
-  남은 격차는 대부분 순수 함수형 할당 패턴의 GC 비용 (프로파일상 GC ~29%, `lean_free` ~10%).
-  측정해 보고 **버린** 것들도 남겨 둔다 — 재시도 비용이 크다:
+  무할당 UTF-8 경로, (4) 소형 extern·dec 인라인, (5) fdecl 인트린식(`Handle.lines`,
+  `Array.append`, `Slice.trimAscii`), (6) ctor 고정 슬롯(할당 반감), (7) 바이트-우선
+  문자열(지연 디코드 + 무할당 extract), (8) inc/dec 융합, (9) UTF-8 위치 순회
+  (`utf8_get/next`) 인라인으로 줄였다.
+  남은 격차는 대부분 순수 함수형 할당 패턴의 GC 비용 (프로파일상 GC ~20%,
+  `lean_free` ~11% — 후자의 최대 유입은 필터 뒤 사전 대량 해체라 네이티브도 free로
+  같은 비용을 낸다). 측정해 보고 **버린** 것들도 남겨 둔다 — 재시도 비용이 크다:
+  - RC 사망 시점 객체 풀링(free-list 재활용, `lean_free`에서 셰이프별 회수):
+    old-gen으로 승격된 풀 객체에 대한 필드 쓰기 배리어가 스캐빈지 절감을 압도해
+    **25% 손해**. GC 플래그 튜닝(semi-space 64/256/1024MB, incremental marking off)도
+    전부 ±2% — 스캐빈지 비용이 생존자 복사에 비례해 크기 조절로는 안 줄어든다
+  - 문자열에 `n: 0`을 줘 `lean_free`의 부재-프로퍼티 프로브(f/args/v) 제거:
+    문자열 셰이프 변화가 문자열 연산 IC 전반을 해쳐 **11% 손해**
   - Lean Array를 `class extends Array`로 (할당 3→2): 배열에 이름 있는 프로퍼티가 붙으면
     느려져 **3.3배 손해**
   - 소형 ctor를 공통 슬롯 수까지 패딩해 `lean_free`의 히든 클래스를 통일: IC 이득과

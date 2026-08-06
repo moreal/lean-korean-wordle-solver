@@ -12,7 +12,11 @@
 //       n = 객체 필드 수(자식 순회 범위); 스칼라(usize/ssize) 슬롯은 n 이후 인덱스에
 //       고정 프로퍼티로 존재하고 순회에서 제외된다. ctor 판별은 `n !== undefined`.
 //     · closure { t: -1, rc, fn, arity, args }
-//     · string  { t: 249, rc, s: jsString, b: Uint8Array|null }   (§4.3)
+//     · string  { t: 249, rc, s: jsString|null, buf: Uint8Array|null, off, len }   (§4.3)
+//       — 바이트-우선: 파일에서 태어난 문자열은 s = null(지연 디코드, S()),
+//         buf/off/len이 정본이다. 부분 문자열(extract)은 buf 공유 + off/len 산술만이라
+//         뷰 객체 할당이 없다. s로 태어난 문자열(리터럴)은 buf = null(지연 인코딩, sbuf()).
+//         불변식: s와 buf 중 적어도 하나는 non-null.
 //     · array   { t: 246, rc, f: [elems] }     (가변 길이라 배열 유지; ByteArray t:248도)
 //     · ref     { t: 251, rc, v }
 //     · handle  { t: 254, rc, h: {...} }
@@ -63,18 +67,21 @@ export function tag(x) {
   return typeof x === "object" ? x.t : Number(x);
 }
 
+// 주의: 문자열에 n: 0을 줘서 lean_free의 부재-프로퍼티 프로브(f/args/v)를 없애는 시도는
+// 측정 결과 +11% 손해였다 (2026-08-06, 13회 반복 — 원인 불명확하나 문자열 셰이프 변화가
+// 핫한 문자열 연산 IC 전반에 미치는 영향으로 추정). 재시도 금지.
 export function lean_mk_string(s) {
-  return { t: 249, rc: 1, s, b: null };
+  return { t: 249, rc: 1, s, buf: null, off: 0, len: 0 };
 }
 
-// 바이트 표현을 이미 아는 곳(파일 입력, extract)에서 캐시를 미리 채워 재인코딩을 없앤다.
-// b는 뷰여도 된다 — 문자열은 b를 절대 변경하지 않는다. 대신 뷰는 부모 버퍼를 살려두므로
-// (거대 문자열의 조각을 오래 보관하는 병리적 경우) 메모리 유지 비용이 있을 수 있다.
-// 불변식: `b`는 항상 **순수 Uint8Array**다. Node의 Buffer도 Uint8Array이지만 별도 맵을
-// 가지므로, 섞이면 str_bytes를 쓰는 모든 지점(인덱싱·length·subarray)이 다형이 된다.
-// 파일/스트림 경로는 Buffer를 다루니 뷰를 만들 때 반드시 여기로 정규화해서 넣는다.
-function mk_string_with_bytes(s, b) {
-  return { t: 249, rc: 1, s, b };
+// 바이트 표현을 이미 아는 곳(파일 입력, extract)에서 만든다. s는 대개 null(지연 디코드).
+// buf는 부모 버퍼를 공유해도 된다 — 문자열은 buf를 절대 변경하지 않는다. 대신 공유 buf는
+// 부모를 살려두므로(거대 파일의 조각을 오래 보관하는 병리적 경우) 메모리 유지 비용이 있다.
+// 불변식: `buf`는 항상 **순수 Uint8Array**다. Node의 Buffer도 Uint8Array이지만 별도 맵을
+// 가지므로, 섞이면 바이트를 읽는 모든 지점(인덱싱·length)이 다형이 된다.
+// 파일/스트림 경로는 Buffer를 다루니 반드시 정규화해서 넣는다.
+function mk_string_with_bytes(s, buf, off, len) {
+  return { t: 249, rc: 1, s, buf, off, len };
 }
 
 // Buffer(또는 그 subarray)를 복사 없이 순수 Uint8Array 뷰로
@@ -118,10 +125,24 @@ function utf8_encode_short(s) {
   return out;
 }
 
-function str_bytes(o) {
-  if (o.b === null)
-    o.b = o.s.length <= 24 ? utf8_encode_short(o.s) : UTF8_ENC.encode(o.s);
-  return o.b;
+// 바이트 보장: buf가 없으면(리터럴 태생) 지금 인코딩해 채운다. 반환은 buf.
+// 이후 바이트 접근은 o.buf[o.off + i] (i는 String.Pos — 문자열 시작 기준 상대 오프셋).
+function sbuf(o) {
+  if (o.buf === null) {
+    const b = o.s.length <= 24 ? utf8_encode_short(o.s) : UTF8_ENC.encode(o.s);
+    o.buf = b;
+    o.off = 0;
+    o.len = b.length;
+  }
+  return o.buf;
+}
+
+// UTF-16 투영 보장: s가 없으면(바이트 태생) 지금 디코드해 채운다.
+// 짧은 조각은 TextDecoder 호출 오버헤드가 커서 수동 디코딩이 빠르다 (utf8_slice_to_str).
+function S(o) {
+  if (o.s !== null) return o.s;
+  const b = o.buf, i = o.off, j = i + o.len;
+  return (o.s = o.len <= 48 ? utf8_slice_to_str(b, i, j) : UTF8_DEC.decode(b.subarray(i, j)));
 }
 
 export function lean_mark_persistent(o) {
@@ -242,7 +263,7 @@ function io_error_str(e) {
   if (typeof e === "object" && e.n !== undefined) {
     for (let i = 0; i < e.n; i++) {
       const x = e["f" + i];
-      if (typeof x === "object" && x.s !== undefined) return x.s;
+      if (typeof x === "object" && x.t === 249) return S(x);
       if (typeof x === "object" && x.n !== undefined) {
         const inner = io_error_str(x);
         if (inner !== "<unknown IO.Error>") return inner;
@@ -364,7 +385,7 @@ function mk_stream(fd) {
       return lean_io_result_mk_ok(lean_mk_string(host.getLine()));
     }, 1), // getLine
     f4: mk_closure((s, _w) => {
-      (fd === 2 ? host.stderr : host.stdout)(s.s);
+      (fd === 2 ? host.stderr : host.stdout)(S(s));
       return lean_io_result_mk_ok(0);
     }, 2), // putStr
     f5: mk_closure((_w) => (host.isTty(fd) ? 1 : 0), 1), // isTty : BaseIO — 값 직접 반환
@@ -392,10 +413,10 @@ export function lean_io_prim_handle_mk(path, mode) {
   // mode: IO.FS.Mode = read | write | writeNew | readWrite | append (cidx 순서)
   const flags = ["r", "w", "wx", "r+", "a"][Number(mode)] ?? "r";
   try {
-    const fd = _fs().openSync(path.s, flags);
+    const fd = _fs().openSync(S(path), flags);
     return lean_io_result_mk_ok({ t: 254, rc: 1, h: { fd, buf: Buffer.alloc(0), eof: false } });
   } catch (e) {
-    return lean_io_result_mk_error(mk_user_error(`failed to open '${path.s}': ${e.message}`));
+    return lean_io_result_mk_error(mk_user_error(`failed to open '${S(path)}': ${e.message}`));
   }
 }
 
@@ -423,11 +444,10 @@ function handle_getline_bytes(h) {
 
 export function lean_io_prim_handle_get_line(hobj) {
   try {
-    // 파일 내용은 이미 UTF-8 — 디코드한 문자열에 원본 바이트를 캐시로 부착해
-    // 이후 바이트 단위 연산(trim, Pos 계산)의 재인코딩을 없앤다.
+    // 파일 내용은 이미 UTF-8 — 디코드 없이 바이트만 부착한다 (s는 지연 디코드).
     const b = handle_getline_bytes(hobj.h);
     return lean_io_result_mk_ok(
-      mk_string_with_bytes(b.toString("utf8"), u8_view(b, 0, b.length)));
+      mk_string_with_bytes(null, u8_view(b, 0, b.length), 0, b.length));
   } catch (e) {
     return lean_io_result_mk_error(mk_user_error(e.message));
   }
@@ -452,20 +472,21 @@ export function lean_emitjs_handle_lines(hobj, _w) {
     }
     const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
     h.buf = Buffer.alloc(0);
+    // 파일 전체를 순수 Uint8Array로 1회 정규화 — 모든 줄 문자열이 이 buf를 공유하고
+    // off/len만 다르다. 줄당 뷰 객체도, 디코드도 없다 (s는 지연 디코드).
+    const u8 = new Uint8Array(buf.buffer, buf.byteOffset, buf.length);
     const f = [];
     let start = 0;
-    // 줄마다 subarray(Buffer 할당)를 만들고 그것을 디코드하는 대신, 범위 지정
-    // toString으로 중간 Buffer 없이 디코드하고 바이트는 뷰로만 붙인다.
     for (;;) {
       const nl = buf.indexOf(10, start);
       if (nl < 0) break;
       let end = nl;
       if (end > start && buf[end - 1] === 13) end--; // \r\n → \r까지 제거
-      f.push(mk_string_with_bytes(buf.toString("utf8", start, end), u8_view(buf, start, end)));
+      f.push(mk_string_with_bytes(null, u8, start, end - start));
       start = nl + 1;
     }
     if (start < buf.length) {
-      f.push(mk_string_with_bytes(buf.toString("utf8", start), u8_view(buf, start, buf.length)));
+      f.push(mk_string_with_bytes(null, u8, start, buf.length - start));
     }
     lean_dec(hobj); // h는 owned로 소비 (Handle은 자식이 없다)
     return lean_io_result_mk_ok({ t: 246, rc: 1, f });
@@ -476,7 +497,7 @@ export function lean_emitjs_handle_lines(hobj, _w) {
 
 export function lean_io_prim_handle_put_str(hobj, s) {
   try {
-    const buf = Buffer.from(s.s, "utf8");
+    const buf = Buffer.from(S(s), "utf8");
     let off = 0;
     while (off < buf.length) off += _fs().writeSync(hobj.h.fd, buf, off, buf.length - off);
     return lean_io_result_mk_ok(0);
@@ -496,7 +517,7 @@ export function lean_io_prim_handle_is_tty(hobj) {
 // ───────────────────────── panic
 
 export function lean_panic_fn(dflt, msg) {
-  host.stderr(msg.s + "\n");
+  host.stderr(S(msg) + "\n");
   return dflt;
 }
 export function lean_panic_fn_borrowed(dflt, msg) { return lean_panic_fn(dflt, msg); }
@@ -836,34 +857,42 @@ export function lean_float_of_int(n) { return Number(n); }
 
 // ───────────────────────── String (§4.3: String.Pos는 UTF-8 바이트 오프셋 — Number)
 
-export function lean_string_dec_eq(a, b) { return a.s === b.s ? 1 : 0; }
+export function lean_string_dec_eq(a, b) {
+  if (a.s !== null && b.s !== null) return a.s === b.s ? 1 : 0;
+  // 미디코드 문자열은 바이트로 비교 — 디코드를 유발하지 않는다
+  sbuf(a); sbuf(b);
+  if (a.len !== b.len) return 0;
+  const xa = a.buf, xb = b.buf, ia = a.off, ib = b.off, n = a.len;
+  for (let k = 0; k < n; k++) if (xa[ia + k] !== xb[ib + k]) return 0;
+  return 1;
+}
 
 export function lean_string_dec_lt(a, b) {
-  // 코드포인트(= UTF-8 바이트) 사전순. JS UTF-16 문자열 비교는 보조 평면에서 어긋나므로
-  // 코드포인트 단위로 직접 순회한다 (배열 생성 없이).
-  const sa = a.s, sb = b.s;
-  let i = 0;
-  for (;;) {
-    if (i >= sa.length) return i < sb.length ? 1 : 0;
-    if (i >= sb.length) return 0;
-    const ca = sa.codePointAt(i), cb = sb.codePointAt(i);
+  // 유효한 UTF-8의 바이트 사전순 == 코드포인트 사전순 (JS UTF-16 문자열 비교는
+  // 보조 평면에서 어긋나므로 s로는 비교하지 않는다)
+  const xa = sbuf(a), xb = sbuf(b), ia = a.off, ib = b.off;
+  const n = a.len < b.len ? a.len : b.len;
+  for (let k = 0; k < n; k++) {
+    const ca = xa[ia + k], cb = xb[ib + k];
     if (ca !== cb) return ca < cb ? 1 : 0;
-    i += ca > 0xffff ? 2 : 1;
   }
+  return a.len < b.len ? 1 : 0;
 }
 
-export function lean_string_append(a, b) { return lean_mk_string(a.s + b.s); }
-export function lean_string_push(a, c) { return lean_mk_string(a.s + String.fromCodePoint(c)); }
+export function lean_string_append(a, b) { return lean_mk_string(S(a) + S(b)); }
+export function lean_string_push(a, c) { return lean_mk_string(S(a) + String.fromCodePoint(c)); }
 export function lean_string_length(a) {
-  const s = a.s;
+  // 코드포인트 수 = 연속 바이트(0b10xxxxxx)가 아닌 바이트 수
+  const b = sbuf(a), j = a.off + a.len;
   let n = 0;
-  for (let i = 0; i < s.length; n++) i += s.codePointAt(i) > 0xffff ? 2 : 1;
+  for (let i = a.off; i < j; i++) if ((b[i] & 0xc0) !== 0x80) n++;
   return n;
 }
-export function lean_string_utf8_byte_size(a) { return str_bytes(a).length; }
+export function lean_string_utf8_byte_size(a) { sbuf(a); return a.len; }
 export function lean_string_hash(a) {
+  const b = sbuf(a), j = a.off + a.len;
   let h = 7n;
-  for (const byte of str_bytes(a)) h = BigInt.asUintN(64, h * 31n + BigInt(byte));
+  for (let i = a.off; i < j; i++) h = BigInt.asUintN(64, h * 31n + BigInt(b[i]));
   return h;
 }
 
@@ -894,17 +923,17 @@ function utf8_slice_to_str(b, i, j) {
 }
 
 export function lean_string_utf8_get(a, pos) {
-  const b = str_bytes(a);
+  const b = sbuf(a);
   const i = Number(pos);
-  if (i >= b.length) return 65; // C와 동일: 범위 밖은 'A'
-  return utf8_cp(b, i);
+  if (i >= a.len) return 65; // C와 동일: 범위 밖은 'A'
+  return utf8_cp(b, a.off + i);
 }
 
 export function lean_string_utf8_get_opt(a, pos) {
-  const b = str_bytes(a);
+  const b = sbuf(a);
   const i = Number(pos);
-  if (i >= b.length) return 0; // Option.none
-  return { t: 1, rc: 1, n: 1, f0: utf8_cp(b, i) };
+  if (i >= a.len) return 0; // Option.none
+  return { t: 1, rc: 1, n: 1, f0: utf8_cp(b, a.off + i) };
 }
 
 export function lean_string_utf8_get_bang(a, pos) {
@@ -916,27 +945,28 @@ export function lean_string_utf8_get_fast(a, pos) {
 }
 
 export function lean_string_get_byte_fast(a, pos) {
-  return str_bytes(a)[Number(pos)];
+  return sbuf(a)[a.off + Number(pos)];
 }
 
 export function lean_string_utf8_set(a, pos, c) {
   // 바이트 오프셋 pos의 문자를 c로 교체. rc=1이면 제자리 의미론이지만 JS 문자열은
   // 불변이므로 새로 만든다 (관찰 동등).
-  const b = str_bytes(a);
+  const b = sbuf(a);
   const i = Number(pos);
-  if (i >= b.length) return a;
-  const len = utf8_len(b[i]);
-  const head = utf8_slice_to_str(b, 0, i);
-  const tail = utf8_slice_to_str(b, i + len, b.length);
+  if (i >= a.len) return a;
+  const base = a.off;
+  const len = utf8_len(b[base + i]);
+  const head = utf8_slice_to_str(b, base, base + i);
+  const tail = utf8_slice_to_str(b, base + i + len, base + a.len);
   a.rc--; // owned로 소비 (문자열은 자식이 없어 rc 0이어도 추가 해제 불필요)
   return lean_mk_string(head + String.fromCodePoint(c) + tail);
 }
 
 export function lean_string_utf8_next(a, pos) {
-  const b = str_bytes(a);
+  const b = sbuf(a);
   const i = Number(pos);
-  if (i >= b.length) return i + 1;
-  return i + utf8_len(b[i]);
+  if (i >= a.len) return i + 1;
+  return i + utf8_len(b[a.off + i]);
 }
 
 export function lean_string_utf8_next_fast(a, pos) {
@@ -944,25 +974,26 @@ export function lean_string_utf8_next_fast(a, pos) {
 }
 
 export function lean_string_utf8_prev(a, pos) {
-  const b = str_bytes(a);
+  const b = sbuf(a), base = a.off;
   let i = Number(pos);
-  if (i === 0 || i > b.length) return 0;
+  if (i === 0 || i > a.len) return 0;
   i--;
-  while (i > 0 && (b[i] & 0xc0) === 0x80) i--;
+  while (i > 0 && (b[base + i] & 0xc0) === 0x80) i--;
   return i;
 }
 
 export function lean_string_utf8_at_end(a, pos) {
-  return Number(pos) >= str_bytes(a).length ? 1 : 0;
+  sbuf(a);
+  return Number(pos) >= a.len ? 1 : 0;
 }
 
 export function lean_string_utf8_extract(a, start, stop) {
-  const b = str_bytes(a);
+  sbuf(a);
   const i = Number(start), j = Number(stop);
-  if (i >= j || i >= b.length) return lean_mk_string("");
-  const jc = Math.min(j, b.length);
-  // 부분 문자열의 바이트는 부모 캐시의 뷰 그대로 — 재인코딩 없이 물려준다
-  return mk_string_with_bytes(utf8_slice_to_str(b, i, jc), b.subarray(i, jc));
+  if (i >= j || i >= a.len) return lean_mk_string("");
+  const jc = j < a.len ? j : a.len;
+  // 무할당 부분 문자열: 부모 buf 공유 + 오프셋 산술만. 디코드는 S()로 미룬다.
+  return mk_string_with_bytes(null, a.buf, a.off + i, jc - i);
 }
 
 // `String.Slice.trimAscii`의 fdecl 인트린식 (Externs.fdeclOverride).
@@ -979,10 +1010,10 @@ export function lean_string_utf8_extract(a, start, stop) {
 function is_ascii_space(c) { return c === 32 || c === 9 || c === 13 || c === 10; }
 
 export function lean_emitjs_slice_trim_ascii(sl) {
-  const s = sl.f0, b = str_bytes(s);
+  const s = sl.f0, b = sbuf(s), base = s.off;
   let i = Number(sl.f1), j = Number(sl.f2);
-  while (i < j && is_ascii_space(b[i])) i++;
-  while (j > i && is_ascii_space(b[j - 1])) j--;
+  while (i < j && is_ascii_space(b[base + i])) i++;
+  while (j > i && is_ascii_space(b[base + j - 1])) j--;
   if (sl.rc === 1) {           // 전용이면 제자리 갱신 (오프셋은 스칼라라 RC 영향 없음)
     sl.f1 = i;
     sl.f2 = j;
@@ -994,14 +1025,22 @@ export function lean_emitjs_slice_trim_ascii(sl) {
 }
 
 export function lean_string_data(a) {
-  // String → List Char. 스프레드([...s])는 문자마다 1글자 문자열을 만들므로
-  // 코드포인트 Number 배열을 만든 뒤 뒤에서부터 cons한다.
-  const s = a.s;
+  // String → List Char. 바이트-우선: 미디코드 문자열은 디코드 없이 바이트에서 직접
+  // 코드포인트를 뽑는다. 코드포인트 Number 배열을 만든 뒤 뒤에서부터 cons한다.
   const cps = [];
-  for (let i = 0; i < s.length; ) {
-    const cp = s.codePointAt(i);
-    cps.push(cp);
-    i += cp > 0xffff ? 2 : 1;
+  if (a.buf !== null) {
+    const b = a.buf, j = a.off + a.len;
+    for (let i = a.off; i < j; ) {
+      cps.push(utf8_cp(b, i));
+      i += utf8_len(b[i]);
+    }
+  } else {
+    const s = a.s;
+    for (let i = 0; i < s.length; ) {
+      const cp = s.codePointAt(i);
+      cps.push(cp);
+      i += cp > 0xffff ? 2 : 1;
+    }
   }
   let l = 0;
   for (let i = cps.length - 1; i >= 0; i--) l = { t: 1, rc: 1, n: 2, f0: cps[i], f1: l };
@@ -1020,35 +1059,35 @@ export function lean_string_mk(l) {
 
 export function lean_string_of_usize(n) { return lean_mk_string(n.toString()); }
 export function lean_string_is_valid_pos(a, pos) {
-  const b = str_bytes(a);
+  sbuf(a);
   const i = Number(pos);
-  if (i === 0 || i === b.length) return 1;
-  if (i > b.length) return 0;
-  return (b[i] & 0xc0) !== 0x80 ? 1 : 0;
+  if (i === 0 || i === a.len) return 1;
+  if (i > a.len) return 0;
+  return (a.buf[a.off + i] & 0xc0) !== 0x80 ? 1 : 0;
 }
 
 export function lean_string_pushn(a, c, n) {
-  return lean_mk_string(a.s + String.fromCodePoint(c).repeat(Number(n)));
+  return lean_mk_string(S(a) + String.fromCodePoint(c).repeat(Number(n)));
 }
 
 export function lean_string_posof(a, c) {
   // 첫 등장 위치의 바이트 오프셋, 없으면 endPos
-  const b = str_bytes(a);
+  const b = sbuf(a), base = a.off;
   let i = 0;
-  while (i < b.length) {
-    if (utf8_cp(b, i) === c) return i;
-    i += utf8_len(b[i]);
+  while (i < a.len) {
+    if (utf8_cp(b, base + i) === c) return i;
+    i += utf8_len(b[base + i]);
   }
-  return b.length;
+  return a.len;
 }
 
 export function lean_string_offsetofpos(a, pos) {
   // 바이트 오프셋 pos까지의 코드포인트 수
-  const b = str_bytes(a);
-  const end = Math.min(Number(pos), b.length);
+  const b = sbuf(a), base = a.off;
+  const end = Number(pos) < a.len ? Number(pos) : a.len;
   let i = 0, k = 0;
   while (i < end) {
-    i += utf8_len(b[i]);
+    i += utf8_len(b[base + i]);
     k++;
   }
   return k;
@@ -1056,7 +1095,7 @@ export function lean_string_offsetofpos(a, pos) {
 
 export function lean_string_any(s, p) {
   // s는 borrowed, 술어 p는 owned — apply가 호출마다 참조를 소비하므로 매번 inc
-  const str = s.s;
+  const str = S(s);
   for (let i = 0; i < str.length; ) {
     const cp = str.codePointAt(i);
     i += cp > 0xffff ? 2 : 1;
@@ -1071,23 +1110,27 @@ export function lean_string_any(s, p) {
 }
 
 export function lean_string_isprefixof(a, b) {
-  // 유효한 문자열은 홀로 된 서러게이트로 끝나지 않으므로 UTF-16 prefix = 코드포인트 prefix
-  return b.s.startsWith(a.s) ? 1 : 0;
+  // 바이트 prefix = 코드포인트 prefix (유효 UTF-8) — 디코드 없이 비교
+  const xa = sbuf(a), xb = sbuf(b);
+  if (a.len > b.len) return 0;
+  const ia = a.off, ib = b.off;
+  for (let k = 0; k < a.len; k++) if (xa[ia + k] !== xb[ib + k]) return 0;
+  return 1;
 }
 
 export function lean_string_compare(a, b) {
   // Ordering: lt=0, eq=1, gt=2 — UTF-8 바이트 사전순 (= 코드포인트 순)
-  const xa = str_bytes(a), xb = str_bytes(b);
-  const n = Math.min(xa.length, xb.length);
+  const xa = sbuf(a), xb = sbuf(b), ia = a.off, ib = b.off;
+  const n = a.len < b.len ? a.len : b.len;
   for (let i = 0; i < n; i++) {
-    if (xa[i] !== xb[i]) return xa[i] < xb[i] ? 0 : 2;
+    if (xa[ia + i] !== xb[ib + i]) return xa[ia + i] < xb[ib + i] ? 0 : 2;
   }
-  return xa.length === xb.length ? 1 : xa.length < xb.length ? 0 : 2;
+  return a.len === b.len ? 1 : a.len < b.len ? 0 : 2;
 }
 
 export function lean_string_memcmp(lhs, rhs, lstart, rstart, len) {
-  const a = str_bytes(lhs), b = str_bytes(rhs);
-  const i = Number(lstart), j = Number(rstart), n = Number(len);
+  const a = sbuf(lhs), b = sbuf(rhs);
+  const i = lhs.off + Number(lstart), j = rhs.off + Number(rstart), n = Number(len);
   for (let k = 0; k < n; k++) if (a[i + k] !== b[j + k]) return 0;
   return 1;
 }
@@ -1116,12 +1159,14 @@ export function lean_byte_array_fset(b, i, v) {
 export function lean_byte_array_uset(b, i, v) { return lean_byte_array_fset(b, i, v); }
 
 export function lean_string_to_utf8(s) {
-  return { t: 248, rc: 1, f: [...str_bytes(s)] };
+  const b = sbuf(s), o = s.off, n = s.len, f = new Array(n);
+  for (let k = 0; k < n; k++) f[k] = b[o + k];
+  return { t: 248, rc: 1, f };
 }
 
 export function lean_string_from_utf8(b) {
   const u8 = Uint8Array.from(b.f);
-  return mk_string_with_bytes(UTF8_DEC.decode(u8), u8);
+  return mk_string_with_bytes(null, u8, 0, u8.length);
 }
 
 export function lean_string_from_utf8_unchecked(b) { return lean_string_from_utf8(b); }

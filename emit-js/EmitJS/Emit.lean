@@ -100,6 +100,11 @@ structure Ctx where
   tramp : TrampInfo := {}
   /-- 지금 방출 중인 함수가 트램폴린 대상인가 (= 바운스를 반환해도 되는가) -/
   inTramp : Bool := false
+  /-- `case`의 `.ctor` alt 본문 안에서: 스크루티니 변수 idx → 그 ctor의 객체 필드 수.
+  inc/dec 융합(§4.4)이 "모든 필드가 inc됐는가"를 판정하는 데 쓴다. -/
+  ctorFields : Std.HashMap Nat Nat := {}
+  /-- `proj`로 만들어진 변수 idx → (부모 변수 idx, 필드 인덱스) -/
+  projOf : Std.HashMap Nat (Nat × Nat) := {}
   indent : Nat := 0
 
 structure St where
@@ -333,6 +338,46 @@ def emitHoistedRC (ops : Array TailRC) : M Unit := do
     | .inc x n c p => unless p do emitRC x "+" n c
     | .dec x n c p => unless p do emitTailDec x n c
 
+/-- `inc y…; dec x; k` 인접 사슬 수집 (전부 n=1·비persistent, dec는 unchecked).
+inc/dec 융합의 입력이다 — 다른 명령이 끼면 융합하지 않는다. -/
+def collectIncDec : FnBody → Array (VarId × Bool) →
+    Option (Array (VarId × Bool) × VarId × FnBody)
+  | .inc y 1 c false k, acc => collectIncDec k (acc.push (y, c))
+  | .dec x 1 false false k, acc => if acc.isEmpty then none else some (acc, x, k)
+  | _, _ => none
+
+/-- inc/dec 융합 (§4.4의 JS 전용 확장): `case x`의 `.ctor` alt에서 IR의 지배적 소비 패턴
+
+    let f_i := proj i x; …; inc f_0; …; inc f_{n-1}; dec x
+
+은 x가 전용(rc == 1)일 때 자식 inc가 `lean_free(x)`의 자식 dec와 정확히 상쇄된다
+(inc가 ctor의 객체 필드 전체를 정확히 한 번씩 커버할 때). 그 경우 x.rc = 0(죽음 표시,
+회수는 GC 몫)만 남기고 inc·free를 전부 생략한다. 공유 상태(rc > 1)면 원래 의미 그대로.
+C 백엔드는 free가 메모리를 반납해야 해서 못 하는 최적화다 — 여기서는 해제가 GC 몫이라
+"자식 rc 순변화 0"만 보이면 순회 자체를 건너뛸 수 있다.
+
+dec가 x의 마지막 사용이라는 것(IR 소유권 규약)과, alt의 ctor 정보(`ctorFields`)·proj
+추적(`projOf`)이 전제다. 조건이 하나라도 안 맞으면 `none` — 원래 방출로 폴백한다. -/
+def tryFuseIncDec (b : FnBody) : M (Option FnBody) := do
+  let some (incs, x, k) := collectIncDec b #[] | return none
+  let ctx ← read
+  let some nFields := ctx.ctorFields[x.idx]? | return none
+  if nFields != incs.size || nFields == 0 then return none
+  -- inc된 변수들이 x의 필드 0..nFields-1 투영과 정확히 일치하는가 (비트마스크 커버리지)
+  let mut covered : Nat := 0
+  for (y, _) in incs do
+    match ctx.projOf[y.idx]? with
+    | some (p, i) =>
+      if p == x.idx && i < nFields && !covered.testBit i then covered := covered ||| (1 <<< i)
+      else return none
+    | none => return none
+  let incJs := incs.toList.map fun (y, c) =>
+    if c then s!"if (typeof {vname y} === \"object\") {vname y}.rc++; "
+    else s!"{vname y}.rc++; "
+  emitLn (s!"if ({vname x}.rc === 1) {vname x}.rc = 0; " ++
+          s!"else \{ {String.join incJs}{vname x}.rc--; }")
+  return some k
+
 mutual
 
 partial def emitCase (x : VarId) (xType : IRType) (alts : Array Alt) : M Unit := do
@@ -348,8 +393,14 @@ partial def emitCase (x : VarId) (xType : IRType) (alts : Array Alt) : M Unit :=
       let alt := alts[i]!
       -- 마지막 alt는 default로 방출 (EmitC와 동일: 전수성 보장 + 폴스루 방지)
       match alt, i == alts.size - 1 with
-      | .ctor info b, false => emitLn s!"case {info.cidx}: \{"; withIndent (emitBlock b); emitLn "}"
-      | .ctor _ b, true | .default b, _ => emitLn "default: {"; withIndent (emitBlock b); emitLn "}"
+      | .ctor info b, isLast =>
+        emitLn (if isLast then "default: {" else s!"case {info.cidx}: \{")
+        -- 이 alt 안에서 x는 해당 ctor임이 확정 — inc/dec 융합이 객체 필드 수를 쓴다
+        withIndent <| withReader
+          (fun c => { c with ctorFields := c.ctorFields.insert x.idx info.size })
+          (emitBlock b)
+        emitLn "}"
+      | .default b, _ => emitLn "default: {"; withIndent (emitBlock b); emitLn "}"
     emitLn "}"
 
 partial def emitBlock (b : FnBody) : M Unit := do
@@ -375,13 +426,21 @@ partial def emitBlock (b : FnBody) : M Unit := do
             emitLn s!"return {trampMark};"
             return
     emitVDecl x t e
-    emitBlock k
+    -- proj 추적: 이후의 inc/dec 융합 판정이 "이 변수가 어느 부모의 몇 번 필드인가"를 쓴다
+    if let .proj i y := e then
+      withReader (fun c => { c with projOf := c.projOf.insert x.idx (y.idx, i) }) (emitBlock k)
+    else
+      emitBlock k
   | .jdecl _ _ _ k => emitBlock k  -- 본문은 collectJPs가 수집, 디스패치 case로 방출
   | .set x i y k => emitLn s!"{vname x}.f{i} = {argToJs y};"; emitBlock k
   | .setTag x c k => emitLn s!"{vname x}.t = {c};"; emitBlock k
   | .uset x i y k => emitLn s!"{vname x}.f{i} = {vname y};"; emitBlock k
   | .sset x i o y _ k => emitLn s!"{vname x}.f{i + o} = {vname y};"; emitBlock k
   | .inc x n c persistent k =>
+    if !persistent then
+      if let some k2 ← tryFuseIncDec b then
+        emitBlock k2
+        return
     unless persistent do emitRC x "+" n c
     emitBlock k
   | .dec x n c persistent k =>

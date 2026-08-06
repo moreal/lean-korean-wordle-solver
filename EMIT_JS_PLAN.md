@@ -140,6 +140,10 @@ runtime.js의 Nat 섹션 주석 참조 (핵심: 참 결과가 안전 범위면 I
 
 ### 4.3 String
 
+> 구현 개정 (2026-08-06): 표현이 **바이트-우선**으로 뒤집혔다 —
+> `{s: string|null, buf: Uint8Array|null, off, len}`, 파일 태생은 `s = null`(지연 디코드),
+> 부분 문자열은 `buf` 공유 + 오프셋 산술(무할당). emit-js/README.md 「플랜과 다른 점」 참조.
+
 Lean `String`은 UTF-8 바이트 배열이고 `String.Pos`는 **바이트 오프셋**이다.
 JS 문자열은 UTF-16이므로 표현을 그대로 쓰면 위치 API가 어긋난다.
 

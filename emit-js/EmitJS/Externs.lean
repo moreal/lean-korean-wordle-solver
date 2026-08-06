@@ -111,7 +111,10 @@ def inlineJs? (sym : String) (z : String) (args : Array String) : Option (Array 
   | "lean_uint8_dec_le", 2 | "lean_uint16_dec_le", 2 | "lean_uint32_dec_le", 2
   | "lean_uint64_dec_le", 2 | "lean_float_dec_le", 2 =>
     one s!"{a} <= {b ()} ? 1 : 0"
-  | "lean_string_dec_eq", 2 => one s!"{a}.s === {b ()}.s ? 1 : 0"
+  -- 문자열은 바이트-우선(지연 디코드)이라 s가 null일 수 있다 — 둘 다 디코드돼 있을 때만 인라인
+  | "lean_string_dec_eq", 2 =>
+    one (s!"{a}.s !== null && {b ()}.s !== null ? ({a}.s === {b ()}.s ? 1 : 0) " ++
+         s!": RT.lean_string_dec_eq({a}, {b ()})")
   -- Array (uget은 소유 반환 → rc 증가; 인덱스는 하이브리드여도 JS 키 변환이 옳다)
   | "lean_array_get_size", 1 | "lean_array_size", 1 => one s!"{a}.f.length"
   | "lean_array_uget", 2 | "lean_array_fget", 2 =>
@@ -183,6 +186,23 @@ def inlineJs? (sym : String) (z : String) (args : Array String) : Option (Array 
   | "lean_float_div", 2 => one s!"{a} / {b ()}"
   | "lean_float_negate", 1 => one s!"-{a}"
   | "lean_float_of_nat", 1 | "lean_float_of_int", 1 => one s!"Number({a})"
+  -- String 위치 순회 (바이트-우선 표현의 fast path: 인코딩된 상태 + Number 위치 + 범위 안.
+  -- 경계·미인코딩·BigInt 위치는 전부 RT 폴백이 원래 의미로 처리한다)
+  | "lean_string_utf8_next", 2 | "lean_string_utf8_next_fast", 2 =>
+    some #[s!"var {z};",
+           s!"if (typeof {b ()} === \"number\" && {a}.buf !== null && {b ()} < {a}.len) \{ " ++
+             s!"var {z}__c = {a}.buf[{a}.off + {b ()}]; " ++
+             s!"{z} = {b ()} + ({z}__c < 128 ? 1 : {z}__c < 224 ? 2 : {z}__c < 240 ? 3 : 4); } " ++
+             s!"else {z} = RT.{sym}({a}, {b ()});"]
+  | "lean_string_utf8_get", 2 | "lean_string_utf8_get_fast", 2 | "lean_string_utf8_get_bang", 2 =>
+    some #[s!"var {z};",
+           s!"if (typeof {b ()} === \"number\" && {a}.buf !== null && {b ()} < {a}.len) \{ " ++
+             s!"var {z}__u = {a}.buf, {z}__i = {a}.off + {b ()}, {z}__c = {z}__u[{z}__i]; " ++
+             s!"{z} = {z}__c < 128 ? {z}__c " ++
+             s!": {z}__c < 224 ? (({z}__c & 31) << 6) | ({z}__u[{z}__i + 1] & 63) " ++
+             s!": {z}__c < 240 ? (({z}__c & 15) << 12) | (({z}__u[{z}__i + 1] & 63) << 6) | ({z}__u[{z}__i + 2] & 63) " ++
+             s!": (({z}__c & 7) << 18) | (({z}__u[{z}__i + 1] & 63) << 12) | (({z}__u[{z}__i + 2] & 63) << 6) | ({z}__u[{z}__i + 3] & 63); } " ++
+             s!"else {z} = RT.{sym}({a}, {b ()});"]
   -- Char
   | "lean_char_utf8_size", 1 =>
     one s!"{a} < 128 ? 1 : {a} < 2048 ? 2 : {a} < 65536 ? 3 : 4"
