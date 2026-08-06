@@ -22,7 +22,7 @@
 
   .load-tiles { display: flex; gap: .3rem; }
   .load-tile {
-    width: 2.4rem; height: 2.4rem; position: relative;
+    width: var(--tile); height: var(--tile); position: relative;
     transform-style: preserve-3d; perspective: 300px;
     animation: load-flip 2.4s cubic-bezier(.4,0,.2,1) infinite;
     animation-delay: calc(var(--i) * .11s);
@@ -103,7 +103,7 @@
 
 <main inert aria-busy="true">
   <header class="page-head">
-    <h1>한국어 자모 Wordle 솔버 <small>EmitJS — 서버 없음, Lean→JS 백엔드</small></h1>
+    <h1>한국어 자모 Wordle 솔버</h1>
     <button type="button" id="help-open" class="icon minor" aria-label="사용법 열기" title="사용법">?</button>
   </header>
 
@@ -133,7 +133,7 @@
                spellcheck="false" lang="ko" aria-describedby="word-hint">
         <button id="decompose">자모 분해</button>
       </div>
-      <div id="pattern-area" hidden>
+      <div id="pattern-area" class="stack" hidden>
         <div class="tiles" id="pattern-tiles"></div>
         <p class="hint">타일을 누르면 <b>회색 o</b>(미포함) → <b>노랑 b</b>(포함, 다른 자리) → <b>초록 s</b>(자리 일치)
           순으로 바뀝니다. 게임에서 받은 색을 그대로 옮기세요.</p>
@@ -158,7 +158,11 @@
     </section>
   </div>
 
-  <footer class="hint" id="boot-note" hidden></footer>
+  <footer class="about">
+    <span>EmitJS — 서버 없음, Lean→JS 백엔드</span>
+    <span id="boot-note" hidden></span>
+    <a href="https://github.com/moreal/lean-korean-wordle-solver">GitHub</a>
+  </footer>
 </main>
 
 <dialog id="help" aria-labelledby="help-title">
@@ -173,7 +177,7 @@
         <b>정답 단어를 자음·모음으로 완전히 분해했을 때의 개수</b>를 먼저 정하고 「시작」을 누르세요.</p>
       <p class="demo-line">
         <b>무상</b> →
-        <span class="tiles" style="margin:0">
+        <span class="tiles">
           <span class="tile small o">ㅁ</span><span class="tile small o">ㅜ</span><span class="tile small o">ㅅ</span><span class="tile small o">ㅏ</span><span class="tile small o">ㅇ</span>
         </span>
         5자모
@@ -359,7 +363,7 @@ async function bootLoad() {
 
     const ms = Math.round(performance.now() - t0);
     $("start").disabled = false;
-    await boot.done(`사전 ${n.toLocaleString("ko-KR")}개 단어를 브라우저 안에서 ${ms}ms 만에 로드했습니다 — Lean → JS, 서버 없음.`);
+    await boot.done(`사전 ${n.toLocaleString("ko-KR")}개 단어를 브라우저 안에서 ${ms}ms 만에 로드했습니다.`);
   } catch (e) {
     boot.fail("초기화에 실패했습니다.", (e && e.message) || String(e));
   }
