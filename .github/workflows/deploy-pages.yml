@@ -78,6 +78,7 @@ jobs:
         run: |
           mkdir -p _site
           cp web/emitjs.html _site/index.html
+          cp web/app.css web/app.js _site/
           cp -R web/emitjs _site/emitjs
           touch _site/.nojekyll
           ls -lRa _site

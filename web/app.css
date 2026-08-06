@@ -1,0 +1,142 @@
+/* web/app.css — index.html(로컬 서버)과 emitjs.html(GitHub Pages) 공용 스타일.
+   emitjs.html의 로딩 오버레이 스타일만 예외로 그 파일에 인라인으로 남아 있다
+   (622KB 모듈이 도착하기 전, 첫 페인트부터 스플래시가 보여야 하기 때문). */
+
+:root {
+  --bg: #fafafa; --card: #ffffff; --text: #1a1a1b; --muted: #6b6b6d;
+  --border: #d3d6da; --accent: #4a76c9; --error: #d33;
+  --s: #6aaa64; --b: #c9b458; --o: #787c7e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121213; --card: #1e1e1f; --text: #e6e6e7; --muted: #9a9a9c;
+    --border: #3a3a3c; --accent: #7fa3e0; --error: #e57373;
+    --s: #538d4e; --b: #b59f3b; --o: #4a4a4c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; padding: 1.5rem 1rem 4rem; background: var(--bg); color: var(--text);
+  font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+}
+main { max-width: 40rem; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+
+/* ── 헤더 ─────────────────────────────────────────────────────────── */
+.page-head { display: flex; align-items: center; gap: .5rem; }
+.page-head::before { content: ""; width: 2rem; flex: none; }   /* h1 중앙 정렬 보정 */
+.page-head h1 { flex: 1; margin: 0; font-size: 1.3rem; text-align: center; }
+.page-head h1 small { font-size: .7rem; color: var(--muted); font-weight: 400; }
+
+/* ── 카드 · 폼 기본기 ─────────────────────────────────────────────── */
+.card {
+  background: var(--card); border: 1px solid var(--border); border-radius: .6rem;
+  padding: 1rem;
+}
+.card h2 { font-size: .95rem; margin: 0 0 .6rem; }
+.row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+label { font-size: .85rem; color: var(--muted); }
+input[type="number"], input[type="text"] {
+  font-size: 1rem; padding: .45rem .6rem; border: 1px solid var(--border);
+  border-radius: .4rem; background: var(--bg); color: var(--text); width: 7rem;
+}
+input[type="text"] { width: 11rem; }
+button {
+  font-size: .9rem; padding: .5rem .9rem; border: none; border-radius: .4rem;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+button.minor { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+button:disabled { opacity: .45; cursor: default; }
+button.icon {
+  width: 2rem; height: 2rem; flex: none; padding: 0; border-radius: 50%;
+  font-size: 1rem; font-weight: 700; line-height: 1;
+}
+
+/* ── 자모 타일 ─────────────────────────────────────────────────────── */
+.tiles { display: flex; gap: .3rem; flex-wrap: wrap; margin: .6rem 0; }
+.tile {
+  width: 2.4rem; height: 2.4rem; display: flex; align-items: center; justify-content: center;
+  font-size: 1.25rem; font-weight: 700; color: #fff; border-radius: .3rem;
+  cursor: pointer; user-select: none; border: none; padding: 0;
+}
+.tile.small { width: 1.6rem; height: 1.6rem; font-size: .9rem; cursor: default; }
+.tile.s { background: var(--s); } .tile.b { background: var(--b); } .tile.o { background: var(--o); }
+/* 기록에서 이미 확정된 자리를 자동 프리필한 타일 — 색은 그대로 두고 테두리로만 출처를 알린다 */
+.tile.pre { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); }
+@media (prefers-color-scheme: dark) { .tile.pre { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .4); } }
+
+.hint { font-size: .8rem; color: var(--muted); margin: 0; }
+.hint + .hint { margin-top: .3rem; }
+.msg { font-size: .9rem; margin: .5rem 0 0; }
+.msg.error { color: var(--error); }
+.msg.success { color: var(--s); font-weight: 700; }
+
+/* ── 추천 목록 ─────────────────────────────────────────────────────── */
+ul.sugg { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+ul.sugg li { padding: 0; border: 1px solid var(--border); border-radius: .4rem; overflow: hidden; }
+ul.sugg li:hover, ul.sugg li:focus-within { border-color: var(--accent); }
+ul.sugg .sugg-btn {
+  display: flex; gap: .7rem; align-items: baseline; width: 100%;
+  padding: .4rem .55rem; background: transparent; color: inherit; text-align: left;
+  border-radius: inherit; font: inherit;
+}
+ul.sugg .w { font-weight: 700; font-size: 1.05rem; }
+ul.sugg .j, ul.sugg .sc { color: var(--muted); font-size: .85rem; }
+ul.sugg .sc { margin-left: auto; }
+#sugg-card.busy ul.sugg { opacity: .5; }
+
+/* ── 기록 ──────────────────────────────────────────────────────────── */
+.hist-item { display: flex; align-items: center; gap: .6rem; padding: .3rem 0; }
+.hist-item .w { font-weight: 700; min-width: 4.5rem; }
+.hist-item .tiles { margin: 0; }
+.hist-item button { margin-left: auto; }
+.total { font-size: .85rem; color: var(--muted); }
+
+#game { display: flex; flex-direction: column; gap: 1rem; }
+footer.hint { text-align: center; padding-top: .5rem; }
+
+/* ── 포커스 표시 ───────────────────────────────────────────────────── */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tile:focus-visible { outline-offset: 1px; }
+
+/* ── 도움말 다이얼로그 ─────────────────────────────────────────────── */
+dialog#help {
+  padding: 0; border: 1px solid var(--border); border-radius: .6rem;
+  background: var(--card); color: var(--text);
+  width: min(30rem, calc(100% - 2rem)); max-height: min(85dvh, 40rem);
+  display: flex; flex-direction: column; overflow: hidden;
+  opacity: 0; transform: translateY(8px) scale(.98);
+  transition: opacity .18s ease, transform .18s cubic-bezier(.2,.8,.2,1),
+              overlay .18s allow-discrete, display .18s allow-discrete;
+}
+dialog#help[open] { opacity: 1; transform: none; }
+@starting-style { dialog#help[open] { opacity: 0; transform: translateY(8px) scale(.98); } }
+dialog#help::backdrop {
+  background: rgba(0, 0, 0, 0);
+  transition: background-color .18s ease, overlay .18s allow-discrete, display .18s allow-discrete;
+}
+dialog#help[open]::backdrop { background: rgba(0, 0, 0, .45); }
+@starting-style { dialog#help[open]::backdrop { background: rgba(0, 0, 0, 0); } }
+
+.help-head { display: flex; align-items: center; gap: .5rem;
+  padding: .9rem 1rem; border-bottom: 1px solid var(--border); }
+.help-head h2 { flex: 1; margin: 0; font-size: 1rem; }
+.help-count { font-size: .8rem; color: var(--muted); font-weight: 400; }
+.help-body { padding: 1rem; overflow-y: auto; }
+.help-step h3 { font-size: .95rem; margin: 0 0 .4rem; }
+.help-step p { margin: 0 0 .5rem; font-size: .88rem; line-height: 1.6; }
+.help-step .demo-line { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.help-nav { display: flex; align-items: center; gap: .5rem; justify-content: flex-end;
+  padding: .8rem 1rem; border-top: 1px solid var(--border); }
+.help-nav .help-spacer { flex: 1; }
+.help-try-row { display: flex; align-items: center; gap: .7rem; margin: .6rem 0; }
+.help-legend { list-style: none; margin: .6rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; font-size: .82rem; color: var(--muted); }
+.help-legend .tile.small { display: inline-flex; margin-right: .4rem; vertical-align: middle; cursor: default; }
+
+html.modal-open { overflow: hidden; }
+
+@media (prefers-reduced-motion: reduce) {
+  dialog#help, dialog#help::backdrop { transition-duration: 1ms; }
+  dialog#help { transform: none; }
+  @starting-style { dialog#help[open] { transform: none; } }
+}

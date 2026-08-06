@@ -4,101 +4,141 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>한국어 자모 Wordle 솔버 — EmitJS (브라우저 네이티브 JS)</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="modulepreload" href="./emitjs/kwordle-web.mjs">
+<link rel="modulepreload" href="./emitjs/runtime.js">
+<link rel="preload" href="./emitjs/words.txt" as="fetch" crossorigin>
 <style>
-  :root {
-    --bg: #fafafa; --card: #ffffff; --text: #1a1a1b; --muted: #6b6b6d;
-    --border: #d3d6da; --accent: #4a76c9;
-    --s: #6aaa64; --b: #c9b458; --o: #787c7e;
+  /* 로딩 오버레이 전용 스타일. app.css로 옮기지 않는 이유: <link rel=stylesheet>는
+     렌더 블로킹이라 어차피 app.css가 도착해야 첫 페인트가 되므로 분리해도 이득이 없고,
+     이 파일 하나만 봐도 로딩 화면의 모양을 전부 알 수 있게 두는 편이 낫다. */
+  .load-overlay {
+    position: fixed; inset: 0; z-index: 50; background: var(--bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: .9rem; padding: 1.5rem; text-align: center;
+    transition: opacity .22s ease, transform .22s ease;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #121213; --card: #1e1e1f; --text: #e6e6e7; --muted: #9a9a9c;
-      --border: #3a3a3c; --accent: #7fa3e0;
-      --s: #538d4e; --b: #b59f3b; --o: #4a4a4c;
-    }
+  .load-overlay.done { opacity: 0; transform: scale(1.02); pointer-events: none; }
+
+  .load-tiles { display: flex; gap: .3rem; }
+  .load-tile {
+    width: 2.4rem; height: 2.4rem; position: relative;
+    transform-style: preserve-3d; perspective: 300px;
+    animation: load-flip 2.4s cubic-bezier(.4,0,.2,1) infinite;
+    animation-delay: calc(var(--i) * .11s);
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; padding: 1.5rem 1rem 4rem; background: var(--bg); color: var(--text);
-    font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-  }
-  main { max-width: 40rem; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
-  h1 { font-size: 1.3rem; text-align: center; margin: 0 0 .25rem; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: .6rem;
-    padding: 1rem;
-  }
-  .card h2 { font-size: .95rem; margin: 0 0 .6rem; }
-  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-  label { font-size: .85rem; color: var(--muted); }
-  input[type="number"], input[type="text"] {
-    font-size: 1rem; padding: .45rem .6rem; border: 1px solid var(--border);
-    border-radius: .4rem; background: var(--bg); color: var(--text); width: 7rem;
-  }
-  input[type="text"] { width: 11rem; }
-  button {
-    font-size: .9rem; padding: .5rem .9rem; border: none; border-radius: .4rem;
-    background: var(--accent); color: #fff; cursor: pointer;
-  }
-  button.minor { background: transparent; color: var(--muted); border: 1px solid var(--border); }
-  button:disabled { opacity: .45; cursor: default; }
-  .tiles { display: flex; gap: .3rem; flex-wrap: wrap; margin: .6rem 0; }
-  .tile {
-    width: 2.4rem; height: 2.4rem; display: flex; align-items: center; justify-content: center;
+  .load-tiles.stopped .load-tile { animation-play-state: paused; }
+  .load-tile .face {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     font-size: 1.25rem; font-weight: 700; color: #fff; border-radius: .3rem;
-    cursor: pointer; user-select: none; border: none; padding: 0;
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+    will-change: transform; background: var(--o);
   }
-  .tile.small { width: 1.6rem; height: 1.6rem; font-size: .9rem; cursor: default; }
-  .tile.s { background: var(--s); } .tile.b { background: var(--b); } .tile.o { background: var(--o); }
-  .hint { font-size: .8rem; color: var(--muted); margin: 0; }
-  .msg { font-size: .9rem; margin: .5rem 0 0; }
-  .msg.error { color: #d33; }
-  .msg.success { color: var(--s); font-weight: 700; }
-  ul.sugg { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
-  ul.sugg li {
-    display: flex; gap: .7rem; align-items: baseline; padding: .4rem .55rem;
-    border: 1px solid var(--border); border-radius: .4rem; cursor: pointer;
+  .load-tile .face.back { transform: rotateX(180deg); }
+  .load-tile .face.back.s { background: var(--s); }
+  .load-tile .face.back.b { background: var(--b); }
+  @keyframes load-flip {
+    0%, 10%  { transform: rotateX(0deg); }
+    30%, 55% { transform: rotateX(180deg); }
+    75%, 100% { transform: rotateX(360deg); }
   }
-  ul.sugg li:hover { border-color: var(--accent); }
-  ul.sugg .w { font-weight: 700; font-size: 1.05rem; }
-  ul.sugg .j, ul.sugg .sc { color: var(--muted); font-size: .85rem; }
-  ul.sugg .sc { margin-left: auto; }
-  .hist-item { display: flex; align-items: center; gap: .6rem; padding: .3rem 0; }
-  .hist-item .w { font-weight: 700; min-width: 4.5rem; }
-  .hist-item .tiles { margin: 0; }
-  .hist-item button { margin-left: auto; }
-  .total { font-size: .85rem; color: var(--muted); }
-  #game { display: none; }
+
+  .load-phase { margin: 0; font-size: .95rem; }
+  .load-bar {
+    position: relative; width: min(20rem, 70vw); height: .35rem;
+    background: var(--border); border-radius: 999px; overflow: hidden;
+  }
+  .load-bar-fill {
+    position: absolute; inset: 0; background: var(--accent); border-radius: inherit;
+    transform: scaleX(0); transform-origin: 0 50%; transition: transform .18s linear;
+    will-change: transform;
+  }
+  .load-bar.indet .load-bar-fill {
+    width: 35%; inset: 0 auto 0 0; transform: none; transition: none;
+    animation: load-shuttle 1.15s cubic-bezier(.45,0,.55,1) infinite;
+  }
+  @keyframes load-shuttle { from { transform: translateX(-110%); } to { transform: translateX(400%); } }
+
+  .load-error { display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+  .load-error pre { max-width: 22rem; max-height: 8rem; overflow: auto; text-align: left;
+    font-size: .75rem; background: var(--card); border: 1px solid var(--border);
+    border-radius: .4rem; padding: .5rem; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .load-tile { animation: none; }
+    .load-tile .face.back { display: none; }
+    .load-tile .face.front { animation: load-dim 1.8s ease-in-out infinite; animation-delay: calc(var(--i) * .09s); }
+    @keyframes load-dim { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+    .load-bar.indet .load-bar-fill { animation-duration: 2.2s; }
+    .load-overlay { transition-duration: 1ms; }
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>한국어 자모 Wordle 솔버 <small style="font-size:.7rem;color:var(--muted)">EmitJS — 서버 없음, Lean→JS 백엔드</small></h1>
 
-  <section class="card" id="loading-card">
-    <p class="msg" id="load-msg">Lean 모듈 초기화 및 사전 로드 중…</p>
-  </section>
+<!-- 로딩 오버레이: JS가 만들지 않고 정적 마크업으로 둔다 — 모듈 스크립트가 404이거나
+     파싱에 실패해도(아래 워치독 스크립트가 잡는다) 이 화면 자체는 항상 보인다. -->
+<div id="loading" class="load-overlay" role="status" aria-live="polite">
+  <div class="load-tiles" aria-hidden="true">
+    <div class="load-tile" style="--i:0"><span class="face front">ㅁ</span><span class="face back s">ㅁ</span></div>
+    <div class="load-tile" style="--i:1"><span class="face front">ㅜ</span><span class="face back b">ㅜ</span></div>
+    <div class="load-tile" style="--i:2"><span class="face front">ㅅ</span><span class="face back s">ㅅ</span></div>
+    <div class="load-tile" style="--i:3"><span class="face front">ㅏ</span><span class="face back s">ㅏ</span></div>
+    <div class="load-tile" style="--i:4"><span class="face front">ㅇ</span><span class="face back b">ㅇ</span></div>
+  </div>
+  <p class="load-phase" id="load-msg">Lean 모듈을 준비하는 중…</p>
+  <div class="load-bar indet" id="load-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+    <span class="load-bar-fill" id="load-bar-fill"></span>
+  </div>
+  <p class="hint">브라우저 안에서 Lean으로 컴파일된 솔버가 통째로 돌아갑니다. 서버는 없습니다.</p>
 
-  <section class="card">
+  <div id="load-error" class="load-error" hidden>
+    <p class="msg error" id="load-error-msg"></p>
+    <details id="load-error-detail" hidden><summary>자세한 오류</summary><pre id="load-error-pre"></pre></details>
+    <button type="button" id="load-retry">다시 시도</button>
+  </div>
+
+  <noscript><p class="msg error">이 데모는 JavaScript가 필요합니다.</p></noscript>
+</div>
+
+<main inert aria-busy="true">
+  <header class="page-head">
+    <h1>한국어 자모 Wordle 솔버 <small>EmitJS — 서버 없음, Lean→JS 백엔드</small></h1>
+    <button type="button" id="help-open" class="icon minor" aria-label="사용법 열기" title="사용법">?</button>
+  </header>
+
+  <section class="card" id="setup-card">
+    <h2>1. 게임 설정</h2>
     <div class="row">
-      <label>자모 개수 N <input type="number" id="n" min="1" value="5"></label>
-      <label>추천 개수 <input type="number" id="k" min="1" value="10"></label>
+      <label>자모 개수 N <input type="number" id="n" min="1" value="5" aria-describedby="n-hint"></label>
+      <label>추천 개수 <input type="number" id="k" min="1" value="10" aria-describedby="k-hint"></label>
       <button id="start">시작</button>
       <button id="reset" class="minor" hidden>새 게임</button>
     </div>
+    <p class="hint" id="n-hint">지금 하고 있는 게임의 정답을 자음·모음으로 완전히 분해했을 때의 개수입니다.
+      예: <b>무상</b> = ㅁㅜㅅㅏㅇ → 5, <b>왜곡</b> = ㅇㅗㅏㅣㄱㅗㄱ → 7</p>
+    <p class="hint" id="k-hint">「시작」을 누르면 첫 추천이 나옵니다. 추천 개수는 한 번에 보여 줄 단어 수입니다.</p>
     <p class="msg error" id="setup-msg" hidden></p>
   </section>
 
-  <div id="game">
+  <div id="game" hidden>
     <section class="card">
-      <h2>추측 입력</h2>
+      <h2>2. 추측 입력</h2>
+      <p class="hint" id="word-hint">지금 하고 있는 게임에 <b>실제로 입력해 본 단어</b>를 적으세요.
+        이 도구가 대신 정답을 맞히는 게 아니라, 게임이 돌려준 색을 알려 주면 다음 후보를 좁혀 줍니다.
+        아래 추천 목록에서 골라 눌러도 자동으로 채워집니다.</p>
       <div class="row">
-        <input type="text" id="word" placeholder="추측한 단어" autocomplete="off">
+        <label for="word">추측 단어</label>
+        <input type="text" id="word" placeholder="예: 비상" autocomplete="off" autocapitalize="off"
+               spellcheck="false" lang="ko" aria-describedby="word-hint">
         <button id="decompose">자모 분해</button>
       </div>
       <div id="pattern-area" hidden>
         <div class="tiles" id="pattern-tiles"></div>
-        <p class="hint">타일을 눌러 판정을 지정하세요: 회색 o(미포함) → 노랑 b(포함, 다른 자리) → 초록 s(자리 일치)</p>
+        <p class="hint">타일을 누르면 <b>회색 o</b>(미포함) → <b>노랑 b</b>(포함, 다른 자리) → <b>초록 s</b>(자리 일치)
+          순으로 바뀝니다. 게임에서 받은 색을 그대로 옮기세요.</p>
+        <p class="hint" id="prefill-hint" hidden>테두리가 있는 초록 타일은 이전 기록에서 이미 확정된 자리라
+          자동으로 채웠습니다. 실제 결과와 다르면 눌러서 바꾸세요.</p>
         <button id="commit">기록에 추가</button>
       </div>
       <p class="msg error" id="guess-msg" hidden></p>
@@ -109,44 +149,145 @@
       <div id="history"></div>
     </section>
 
-    <section class="card">
-      <h2>추천 <span class="total" id="total"></span></h2>
+    <section class="card" id="sugg-card">
+      <h2>3. 추천 <span class="total" id="total"></span></h2>
+      <p class="hint" id="sugg-hint" hidden>추천 단어를 누르면 위 추측 단어 칸에 채워지고 자모 타일이 만들어집니다.</p>
       <p class="msg success" id="win-msg" hidden>정답을 찾았습니다. 축하합니다!</p>
       <ul class="sugg" id="suggestions"></ul>
       <p class="msg" id="sugg-msg" hidden></p>
     </section>
   </div>
+
+  <footer class="hint" id="boot-note" hidden></footer>
 </main>
 
+<dialog id="help" aria-labelledby="help-title">
+  <div class="help-head">
+    <h2 id="help-title">사용법 <span class="help-count" id="help-count">1 / 4</span></h2>
+  </div>
 
+  <div class="help-body">
+    <section class="help-step" data-step="1">
+      <h3>① 자모 개수 N 정하기</h3>
+      <p>이 도구는 워들을 대신 풀어 주지 않습니다. 다른 곳에서 하고 있는 자모 워들의
+        <b>정답 단어를 자음·모음으로 완전히 분해했을 때의 개수</b>를 먼저 정하고 「시작」을 누르세요.</p>
+      <p class="demo-line">
+        <b>무상</b> →
+        <span class="tiles" style="margin:0">
+          <span class="tile small o">ㅁ</span><span class="tile small o">ㅜ</span><span class="tile small o">ㅅ</span><span class="tile small o">ㅏ</span><span class="tile small o">ㅇ</span>
+        </span>
+        5자모
+      </p>
+    </section>
+
+    <section class="help-step" data-step="2" hidden>
+      <h3>② 실제로 넣어 본 단어 적기</h3>
+      <p>「추측 단어」는 게임에 <b>실제로 입력해 본 단어</b>를 뜻합니다. 그대로 적고
+        「자모 분해」를 누르면 자모 타일이 생깁니다. 아래 추천 목록에서 단어를 눌러도
+        자동으로 채워집니다.</p>
+    </section>
+
+    <section class="help-step" data-step="3" hidden>
+      <h3>③ 게임이 준 색을 그대로 옮기기</h3>
+      <p>타일을 누를 때마다 판정이 순환합니다. 직접 눌러 보세요 — 옆의 타일은 색이
+        스스로 바뀌며 순서를 보여 줍니다.</p>
+      <div class="help-try-row">
+        <button type="button" class="tile o" id="help-try" data-m="o">ㅅ</button>
+        <span class="hint" id="help-try-label">회색 o — 정답에 없음</span>
+      </div>
+      <div class="help-try-row" aria-hidden="true">
+        <span class="tile o" id="help-demo-tile">ㅅ</span>
+        <span class="hint" id="help-demo-label">미포함</span>
+      </div>
+      <ul class="help-legend">
+        <li><span class="tile small o"></span>회색 o — 정답에 없음</li>
+        <li><span class="tile small b"></span>노랑 b — 포함되지만 다른 자리</li>
+        <li><span class="tile small s"></span>초록 s — 자리까지 일치</li>
+      </ul>
+    </section>
+
+    <section class="help-step" data-step="4" hidden>
+      <h3>④ 기록에 추가 → 다음 추천</h3>
+      <p>「기록에 추가」를 누르면 후보가 좁혀지고 새 추천이 나옵니다. 정답이 나올 때까지
+        ②~④를 반복하세요.</p>
+      <p>이미 <b>초록으로 확정된 자리는 다음 추측에서 자동으로 초록으로 채워집니다</b> —
+        같은 정보를 매번 다시 입력할 필요가 없습니다.</p>
+    </section>
+  </div>
+
+  <div class="help-nav">
+    <button type="button" class="minor" id="help-skip">건너뛰기</button>
+    <button type="button" class="minor" id="help-prev" hidden>이전</button>
+    <span class="help-spacer"></span>
+    <button type="button" id="help-next">다음 →</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+// 이 스크립트는 classic이라 아래 모듈이 통째로 실패해도(404·파싱 오류 등) 반드시 실행된다.
+// 로딩 오버레이의 에러 표시는 전부 여기 한 곳에 모아 둔다 — 모듈 쪽 boot.fail()도
+// 결국 window.showBootError를 호출하도록 만들어서 렌더링 경로를 하나로 유지한다.
+window.showBootError = function (title, detail) {
+  var box = document.getElementById("load-error");
+  if (!box) return;
+  var msg = document.getElementById("load-error-msg");
+  if (msg) msg.textContent = title;
+  var bar = document.getElementById("load-bar");
+  if (bar) bar.hidden = true;
+  var tiles = document.querySelector(".load-tiles");
+  if (tiles) tiles.classList.add("stopped");
+  var loadMsg = document.getElementById("load-msg");
+  if (loadMsg) { loadMsg.textContent = "불러오기에 실패했습니다"; loadMsg.setAttribute("role", "alert"); }
+  if (detail) {
+    var pre = document.getElementById("load-error-pre");
+    var details = document.getElementById("load-error-detail");
+    if (pre) pre.textContent = String(detail);
+    if (details) details.hidden = false;
+  }
+  box.hidden = false;
+};
+document.addEventListener("click", function (e) {
+  if (e.target && e.target.id === "load-retry") location.reload();
+});
+// 리소스 로드 실패(모듈 404 등)는 버블링하지 않으므로 캡처 단계에서 잡는다.
+window.addEventListener("error", function (e) {
+  var t = e.target;
+  if (t && t !== window && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+    window.showBootError("스크립트를 불러오지 못했습니다.", t.src || t.href || "");
+  }
+}, true);
+window.addEventListener("unhandledrejection", function (e) {
+  if (!window.__kwordleBooted) window.showBootError("초기화에 실패했습니다.", String(e.reason));
+});
+// 워치독: "모듈이 실행되기라도 했는가"만 본다. 모듈 첫 줄에서 해제하므로 사전 다운로드
+// 시간과 무관하다 — 오래된 브라우저의 type="module" 무시, 구문 오류 등을 잡아낸다.
+window.__kwordleWatchdog = setTimeout(function () {
+  if (!window.__kwordleModuleStarted) {
+    window.showBootError("브라우저가 이 데모를 실행하지 못했습니다.",
+      "ES 모듈을 지원하는 최신 브라우저가 필요합니다 (Chrome/Edge 61+, Firefox 60+, Safari 11+).");
+  }
+}, 10000);
+</script>
 <script type="module">
 "use strict";
 import * as M from "./emitjs/kwordle-web.mjs";
 import * as RT from "./emitjs/runtime.js";
+import { initApp, boot } from "./app.js";
 
-const $ = id => document.getElementById(id);
-const state = { n: 0, k: 10, history: [], jamo: "", marks: [] };
-const CYCLE = { o: "b", b: "s", s: "o" };
+window.__kwordleModuleStarted = true;
+clearTimeout(window.__kwordleWatchdog);
+
+const $ = (id) => document.getElementById(id);
 
 // ── EmitJS 경계: HTTP 대신 방출된 Lean 함수를 직접 호출한다 ──
 let dict = null;
 
-async function boot() {
-  const t0 = performance.now();
-  M.initialize();
-  const res = await fetch("./emitjs/words.txt");
-  if (!res.ok) {
-    $("load-msg").textContent = "사전(words.txt)을 불러오지 못했습니다 — scripts/emit-web.sh 를 먼저 실행하세요.";
-    $("load-msg").className = "msg error";
-    return;
-  }
-  const text = await res.text();
-  dict = M.roots["wjsLoadDict"](RT.lean_mk_string(text));
-  RT.lean_mark_persistent(dict);   // UI가 계속 재사용 — 항상 공유 판정
-  const n = M.roots["wjsDictSize"](dict);
-  const ms = Math.round(performance.now() - t0);
-  $("load-msg").textContent = `사전 로드 완료: ${n}개 단어 (${ms}ms, 전부 브라우저 안에서 실행)`;
-  $("start").disabled = false;
+/** 런타임 문자열은 바이트 우선(lazy UTF-16)이라 .s가 null일 수 있다 — 리터럴 빈 문자열과
+ *  이어붙이면 lean_string_append가 내부적으로 디코드해 항상 .s가 채워진 새 객체를 돌려준다.
+ *  (runtime.js의 디코더 S()는 export되지 않으므로 이 방법으로 우회한다.) */
+function stringValue(obj) {
+  return RT.lean_string_append(RT.lean_mk_string(""), obj).s;
 }
 
 async function api(path, body) {
@@ -154,141 +295,78 @@ async function api(path, body) {
   const out = path === "/api/decompose"
     ? M.roots["wjsDecompose"](req)
     : M.roots["wjsSuggest"](dict, req);
-  return JSON.parse(out.s);
+  return JSON.parse(stringValue(out));
 }
 
-function show(el, on) { el.hidden = !on; }
-function setError(el, msg) { el.textContent = msg ?? ""; show(el, !!msg); }
+initApp({ api });
 
-function renderTiles(container, jamo, marks, clickable) {
-  container.replaceChildren(...[...jamo].map((ch, i) => {
-    const t = document.createElement(clickable ? "button" : "span");
-    t.className = `tile ${clickable ? "" : "small"} ${marks[i]}`;
-    t.textContent = ch;
-    if (clickable) t.addEventListener("click", () => {
-      state.marks[i] = CYCLE[state.marks[i]];
-      t.className = `tile ${state.marks[i]}`;
-    });
-    return t;
-  }));
-}
-
-function renderHistory() {
-  show($("hist-card"), state.history.length > 0);
-  $("history").replaceChildren(...state.history.map((h, idx) => {
-    const div = document.createElement("div");
-    div.className = "hist-item";
-    const w = document.createElement("span");
-    w.className = "w";
-    w.textContent = h.word;
-    const tiles = document.createElement("div");
-    tiles.className = "tiles";
-    renderTiles(tiles, h.jamo, [...h.pattern], false);
-    const del = document.createElement("button");
-    del.className = "minor";
-    del.textContent = "삭제";
-    del.addEventListener("click", () => {
-      state.history.splice(idx, 1);
-      show($("win-msg"), false);
-      renderHistory();
-      refreshSuggestions();
-    });
-    div.append(w, tiles, del);
-    return div;
-  }));
-}
-
-async function refreshSuggestions() {
-  const data = await api("/api/suggest", {
-    n: state.n, k: state.k,
-    history: state.history.map(h => ({ word: h.word, pattern: h.pattern })),
+// 메인 스레드가 막히기 전에 반드시 한 프레임 그려지도록 양보한다. 더블 rAF는 숨겨진
+// 탭에서 절대 안 오므로 타임아웃 안전망을 함께 건다 — 없으면 백그라운드 탭에서 로딩이
+// 영원히 멈춘 것처럼 보인다.
+function paint() {
+  return new Promise((resolve) => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; resolve(); } };
+    requestAnimationFrame(() => requestAnimationFrame(fin));
+    setTimeout(fin, 60);
   });
-  if (data.error) { setError($("sugg-msg"), data.error); return; }
-  setError($("sugg-msg"), null);
-  $("total").textContent = `(후보 ${data.total}개)`;
-  $("suggestions").replaceChildren(...data.suggestions.map(s => {
-    const li = document.createElement("li");
-    li.innerHTML = `<span class="w"></span><span class="j"></span><span class="sc"></span>`;
-    li.querySelector(".w").textContent = s.word;
-    li.querySelector(".j").textContent = s.jamo;
-    li.querySelector(".sc").textContent = `점수 ${s.score}`;
-    li.title = "클릭하면 추측 입력란에 채워집니다";
-    li.addEventListener("click", () => { $("word").value = s.word; decomposeWord(); });
-    return li;
-  }));
-  if (data.total === 0) {
-    $("sugg-msg").className = "msg";
-    setError($("sugg-msg"),
-      "후보가 없습니다 — 지금까지의 입력이 서로 모순이거나, 정답이 사전에 없습니다.");
-  }
 }
 
-async function decomposeWord() {
-  const word = $("word").value.trim();
-  setError($("guess-msg"), null);
-  show($("pattern-area"), false);
-  if (!word) return;
-  const data = await api("/api/decompose", { word });
-  if (data.error) { setError($("guess-msg"), data.error); return; }
-  if (data.size !== state.n) {
-    setError($("guess-msg"),
-      `'${word}'은(는) ${data.size}자모입니다 (기대: ${state.n}자모, 분해: ${data.jamo})`);
-    return;
+async function readWithProgress(res) {
+  const gz = !!res.headers.get("content-encoding");
+  const len = Number(res.headers.get("content-length") || 0);
+  // 압축 전송이면 content-length는 압축 크기라 신뢰할 수 없다(GitHub Pages는 text/plain을
+  // gzip한다) — 이 경우 확정 진행률을 포기하고 대략 받은 용량만 문구로 보여 준다.
+  const determinate = len > 0 && !gz;
+  boot.progress(determinate ? 0 : null);
+  if (!res.body) return res.text(); // 스트림 미지원 환경 폴백
+  const reader = res.body.getReader();
+  const dec = new TextDecoder("utf-8");
+  const parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    got += value.byteLength;
+    parts.push(dec.decode(value, { stream: true }));
+    if (determinate) boot.progress(Math.min(got / len, 0.99));
+    else boot.phase(`사전을 내려받는 중… ${(got / 1048576).toFixed(1)} MB`);
   }
-  state.jamo = data.jamo;
-  state.marks = [...data.jamo].map(() => "o");
-  renderTiles($("pattern-tiles"), state.jamo, state.marks, true);
-  show($("pattern-area"), true);
+  parts.push(dec.decode());
+  if (determinate) boot.progress(1);
+  return parts.join("");
 }
 
-$("start").addEventListener("click", async () => {
-  const n = parseInt($("n").value, 10);
-  const k = parseInt($("k").value, 10);
-  if (!Number.isInteger(n) || n < 1) { setError($("setup-msg"), "N은 1 이상의 자연수여야 합니다."); return; }
-  setError($("setup-msg"), null);
-  Object.assign(state, { n, k: Number.isInteger(k) && k > 0 ? k : 10, history: [] });
-  show($("game"), true);
-  $("game").style.display = "block";
-  show($("reset"), true);
-  show($("win-msg"), false);
-  $("n").disabled = $("k").disabled = $("start").disabled = true;
-  renderHistory();
-  await refreshSuggestions();
-  $("word").focus();
-});
+async function bootLoad() {
+  const t0 = performance.now();
+  try {
+    boot.phase("Lean 모듈을 준비하는 중…");
+    await paint();
+    M.initialize();
 
-$("reset").addEventListener("click", () => {
-  $("n").disabled = $("k").disabled = $("start").disabled = false;
-  $("game").style.display = "none";
-  show($("reset"), false);
-  $("word").value = "";
-  show($("pattern-area"), false);
-  state.history = [];
-});
+    boot.phase("사전을 내려받는 중…");
+    const res = await fetch("./emitjs/words.txt");
+    if (!res.ok) throw new Error(`사전(words.txt)을 불러오지 못했습니다 (HTTP ${res.status}). 로컬이라면 scripts/emit-web.sh 를 먼저 실행하세요.`);
+    const text = await readWithProgress(res);
 
-$("decompose").addEventListener("click", decomposeWord);
-$("word").addEventListener("keydown", e => { if (e.key === "Enter") decomposeWord(); });
+    boot.phase("사전을 만드는 중… (36만 단어를 자모로 분해합니다. 잠깐 멈춘 것처럼 보일 수 있어요)");
+    boot.progress(null);
+    await paint();
+    dict = M.roots["wjsLoadDict"](RT.lean_mk_string(text));
+    RT.lean_mark_persistent(dict);   // UI가 계속 재사용 — 항상 공유 판정
+    const n = M.roots["wjsDictSize"](dict);
+    if (!n) throw new Error("사전이 비어 있습니다. words.txt 를 다시 만들어 주세요.");
 
-$("commit").addEventListener("click", async () => {
-  const pattern = state.marks.join("");
-  state.history.push({ word: $("word").value.trim(), jamo: state.jamo, pattern });
-  $("word").value = "";
-  show($("pattern-area"), false);
-  renderHistory();
-  if ([...pattern].every(c => c === "s")) {
-    show($("win-msg"), true);
-    $("total").textContent = "";
-    $("suggestions").replaceChildren();
-    setError($("sugg-msg"), null);
-    return;
+    const ms = Math.round(performance.now() - t0);
+    $("start").disabled = false;
+    await boot.done(`사전 ${n.toLocaleString("ko-KR")}개 단어를 브라우저 안에서 ${ms}ms 만에 로드했습니다 — Lean → JS, 서버 없음.`);
+  } catch (e) {
+    boot.fail("초기화에 실패했습니다.", (e && e.message) || String(e));
   }
-  show($("win-msg"), false);
-  await refreshSuggestions();
-  $("word").focus();
-});
+}
 
 $("start").disabled = true;
-boot();
+bootLoad();
 </script>
 </body>
 </html>

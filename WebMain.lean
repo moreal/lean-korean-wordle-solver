@@ -29,6 +29,17 @@ def htmlRes (b : Response.Builder) (content : String) : ContextAsync (Response B
   let r ← b.html content
   return (r : Response Body.Any)
 
+/-- 정적 자산(`app.css`/`app.js`). `/`와 마찬가지로 매 요청마다 다시 읽으므로
+서버 재시작 없이 UI를 고칠 수 있다. MIME을 정확히 지정해야 한다 — 브라우저는
+`text/css`가 아니면 스타일시트를, `text/javascript`가 아니면 ESM 모듈을 차단한다. -/
+def assetRes (path : System.FilePath) (mime : String) : ContextAsync (Response Body.Any) := do
+  match ← (IO.FS.readBinFile path).toBaseIO with
+  | .ok bytes =>
+    let b := Response.ok.header Header.Name.contentType (Header.Value.ofString! mime)
+    let r ← b.fromBytes bytes
+    return (r : Response Body.Any)
+  | .error _ => jsonRes Response.notFound (Api.errJson s!"{path} 파일이 없습니다")
+
 /-- POST 바디를 JSON으로 읽어 순수 핸들러에 넘긴다. 파싱 실패는 400. -/
 def jsonApi (req : Request Body.Stream) (handle : Json → Json) :
     ContextAsync (Response Body.Any) := do
@@ -45,6 +56,8 @@ def handler (dict : Array Entry) (req : Request Body.Stream) :
     match ← (IO.FS.readFile indexPath).toBaseIO with
     | .ok content => htmlRes Response.ok content
     | .error _ => jsonRes Response.notFound (Api.errJson s!"{indexPath} 파일이 없습니다")
+  | .get, "/app.css" => assetRes "web/app.css" "text/css; charset=utf-8"
+  | .get, "/app.js" => assetRes "web/app.js" "text/javascript; charset=utf-8"
   | .post, "/api/decompose" => jsonApi req (Api.handleDecompose webTables)
   | .post, "/api/suggest" => jsonApi req (Api.handleSuggest webTables dict)
   | _, path => jsonRes Response.notFound (Api.errJson s!"알 수 없는 경로: {path}")

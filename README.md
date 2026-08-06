@@ -67,6 +67,9 @@ Lean 표준 라이브러리의 `Std.Http` 내장 서버(v4.31.0에 도입)만으
 3. 타일을 눌러 게임에서 받은 판정을 지정하고(회색 o → 노랑 b → 초록 s 순환)
    「기록에 추가」하면 후보가 좁혀지고 다음 추천이 나옵니다.
 
+처음 들어오면 4단계 사용법 팝업이 자동으로 뜹니다(다시 보려면 우측 상단 `?` 버튼).
+기록에서 이미 초록(자리 일치)으로 확정된 자리는 다음 추측에서 자동으로 미리 채워집니다.
+
 API는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.lean`의 순수 함수):
 
 | 엔드포인트 | 요청 | 응답 |
@@ -74,8 +77,9 @@ API는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.le
 | `POST /api/decompose` | `{"word": "무상"}` | `{"word", "jamo", "size"}` |
 | `POST /api/suggest` | `{"n": 5, "k": 5, "history": [{"word": "비상", "pattern": "oosss"}]}` | `{"total", "suggestions": [{"word", "jamo", "score"}]}` |
 
-`web/index.html`은 매 요청마다 다시 읽으므로 서버 재시작 없이 UI를 수정할 수 있습니다.
-서버는 HTTP 전용이라 공개 배포 시에는 TLS를 처리하는 리버스 프록시 뒤에 두세요.
+`web/index.html`·`web/app.css`·`web/app.js`는 매 요청마다 다시 읽으므로 서버 재시작 없이
+UI를 수정할 수 있습니다(`web/app.js`가 두 UI의 공용 렌더링·이벤트 로직, `web/app.css`가
+공용 스타일). 서버는 HTTP 전용이라 공개 배포 시에는 TLS를 처리하는 리버스 프록시 뒤에 두세요.
 
 ## EmitJS — 브라우저에서 네이티브 JS로 실행 (실험)
 
@@ -125,6 +129,7 @@ lake test    # Tests.lean의 #guard 스위트 — 컴파일 성공 = 테스트 �
 | `Tests` | `lake test`용 `#guard` 스위트 |
 | `kwordle` | CLI/REPL 실행 파일 (`Main.lean`) |
 | `kwordle-web` | Web UI 서버 실행 파일 (`WebMain.lean` + `web/index.html`) |
+| `web/app.css`, `web/app.js` | `web/index.html`·`web/emitjs.html` 공용 스타일·UI 로직 (사용법 팝업, 자동 프리필 등) |
 
 꼬들(두벌식 낱자, ㅐㅔㅒㅖ 유지) 방식 분해도 `KoreanJamo.kordle`로 들어 있어
 `Main.lean`의 `tables` 정의 하나만 바꾸면 전환됩니다.
