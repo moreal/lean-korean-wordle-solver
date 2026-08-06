@@ -204,7 +204,31 @@ IR의 `jdecl`/`jmp`는 C에서 레이블+`goto`, LLVM에서 basic block이다. J
 - **자기 꼬리 재귀** (`fap` 자기 호출이 꼬리 위치): 파라미터 재대입 + `continue`로
   같은 루프에 흡수. Lean 함수형 코드의 지배적 패턴이라 phase 1에 포함한다.
 - **상호 꼬리 호출**: phase 1에서는 일반 호출(스택 소모)로 두고 한계로 문서화.
-  phase 5에서 트램폴린 모드(`--trampoline`) 검토.
+  phase 5에서 트램폴린 모드(`--trampoline`)로 **구현됨** — 꼬리 호출 그래프에서
+  사이클(SCC)에 놓인 함수만 생 본체 `_tc_l_f` + 래퍼 `l_f`로 쪼개고, 사이클 안의 꼬리
+  호출은 인자 슬롯 + id를 세팅하고 바운스 표식을 반환한다. 래퍼가 id로 `switch`해
+  같은 SCC 멤버를 직접 호출하는 루프를 돌린다 (`emit-js/README.md`의 「트램폴린 모드」).
+  사이클 밖의 꼬리 호출은 그대로 둔다 — SCC DAG를 내려가기만 하므로 스택이 상수 한정이다.
+
+  ```js
+  // 바운스 (사이클 안의 꼬리 호출) — 할당 없음
+  __tc0 = x_5; __tcid = 6; return __TC;
+  // 래퍼: 바깥에서 보이는 이름은 이쪽이다 (pap·export·비-꼬리 호출 전부)
+  function l_isEven(x_1) {
+    var __r = _tc_l_isEven(x_1);
+    while (__r === __TC) switch (__tcid) {
+      case 5: __r = _tc_l_isEven(__tc0); break;
+      default: __r = _tc_l_isOdd(__tc0); break;
+    }
+    return __r;
+  }
+  ```
+
+  주의할 지점은 **소유권**이다. IR의 꼬리 호출은 대개 `let x := fap c ys; dec ys…; ret x`
+  꼴이라(빌린 파라미터), 바운스로 호출자 프레임을 없애려면 그 dec를 앞으로 끌어올려야
+  한다. rc가 0에 닿는 경우만은 callee가 빌려 쓰는 동안 객체를 죽이는 셈이므로,
+  rc를 1로 남기고 해제만 체인 끝으로 미룬다(`__tcd`). rc가 옳은 값보다 작아지지 않으므로
+  제자리 갱신 판정이 틀리지 않는다 (반대로 커지면 복사가 늘 뿐 안전).
 
 ### 4.7 extern과 런타임 경계
 

@@ -1,0 +1,6 @@
+이 테스트는 --trampoline 모드로만 방출한다: 상호 꼬리 재귀 깊이가 JS 기본 스택을 넘어
+트램폴린 없이는 "Maximum call stack size exceeded"로 죽는다 (difftest가 그 사실도 확인한다).
+기대 출력(.expected)은 인터프리터가 아니라 네이티브 빌드로 만들었다 — 인터프리터도
+약 9,900 프레임에서 스택이 터진다:
+  lake env lean -o /tmp/T07Trampoline.olean -c /tmp/T07Trampoline.c tests/emitjs/src/T07Trampoline.lean
+  lake env leanc -O2 /tmp/T07Trampoline.c -o /tmp/t07 && /tmp/t07 > tests/emitjs/src/T07Trampoline.expected

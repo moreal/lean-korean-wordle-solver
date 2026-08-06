@@ -1,0 +1,8 @@
+isEven 300000 = true
+isOdd 300001 = true
+stepA 300000 0 = 600000
+stepB 299999 7 = 600006
+pingSum 20000 = 67755
+readA 50000 [] = 4
+jpA 200000 0 = 559986
+closure = true false

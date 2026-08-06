@@ -10,6 +10,8 @@ EMIT_JS_PLAN.md §4의 결정 사항 구현:
 - RC 에뮬레이션: `inc` → `rc` 증가, `dec` → `lean_dec_ref`(0 도달 시 자식 재귀 해제), 메모리 해제는 GC 몫 (§4.4)
 - 조인 포인트: `while (true) switch (__b)` 디스패치 루프, `jmp` → 대입 + `continue` (§4.6)
 - 자기 꼬리 재귀: 파라미터 재대입 + `continue` (§4.6)
+- 상호 꼬리 재귀: 트램폴린 모드(`--trampoline`) — 꼬리 호출 사이클에 놓인 함수만
+  `_tc_l_f`(바운스 반환) + `l_f`(바운스를 소진하는 래퍼)로 쪼개 방출 (§4.6)
 - extern: runtime.js 심볼로 연결, 미해결은 매니페스트에 수집 (§4.7)
 -/
 
@@ -22,6 +24,39 @@ def jsName (n : Name) : String := n.mangle
 /-- 0-파라미터 decl(닫힌 항)의 값을 만드는 초기화 함수 이름.
 맹글링이 `_`를 이스케이프하므로 `_init_` 접두는 어떤 `l_...`와도 충돌하지 않는다. -/
 def initFnName (n : Name) : String := "_init_" ++ jsName n
+
+/-- 트램폴린 모드에서 함수의 "생" 본체(바운스 표식을 반환할 수 있는 쪽) 이름.
+같은 이유(`_`가 맹글링에서 이스케이프됨)로 `l_...`·`_init_...`와 충돌하지 않는다. -/
+def tcFnName (n : Name) : String := "_tc_" ++ jsName n
+
+/-- 바운스 표식과 슬롯의 JS 이름 (방출 모듈 최상위에 선언된다). -/
+def trampMark : String := "__TC"
+/-- 다음에 뛸 대상의 id. 래퍼의 `switch`가 이걸 보고 **직접 호출**로 분기한다
+(함수 참조를 넣고 간접 호출하면 호출 지점이 megamorphic이라 2배 가까이 느리다). -/
+def trampIdSlot : String := "__tcid"
+def trampArgSlot (i : Nat) : String := s!"__tc{i}"
+/-- id → 생 본체 테이블. 멤버가 아주 많은 SCC의 래퍼만 이 간접 호출로 폴백한다. -/
+def trampFnTable : String := "__tcfns"
+/-- 체인이 끝난 뒤로 미뤄 둔 dec 대상들 (아래 `tailRCOps` 주석 참조) -/
+def trampPending : String := "__tcd"
+
+/-- 래퍼에 `switch` 케이스를 펼치는 SCC 크기 상한. 넘으면 `__tcfns[id](…)` 간접 호출로
+폴백한다 (케이스 수는 SCC 크기의 제곱으로 늘어난다 — 멤버마다 래퍼가 하나씩이므로). -/
+def trampSwitchLimit : Nat := 8
+
+/-- 트램폴린 대상들의 배치 정보 (Driver가 채운다). -/
+structure TrampInfo where
+  /-- 대상 함수 → 바운스 id -/
+  ids : Std.HashMap Name Nat := {}
+  /-- 대상 함수 → SCC 번호. 바운스는 **같은 SCC 안에서만** 한다 —
+  SCC를 넘는 꼬리 호출은 DAG를 따라 내려가기만 하므로 스택이 상수로 한정된다. -/
+  scc : Std.HashMap Name Nat := {}
+  /-- SCC 번호 → 멤버 (id 순) -/
+  members : Std.HashMap Nat (Array Name) := {}
+  /-- 인자 슬롯 개수 = 대상들의 최대 arity -/
+  slots : Nat := 0
+  /-- `trampSwitchLimit`을 넘는 SCC가 있어 `__tcfns` 테이블이 필요한가 -/
+  needTable : Bool := false
 
 def vname (x : VarId) : String := s!"x_{x.idx}"
 
@@ -61,6 +96,10 @@ structure Ctx where
   jpParams : Std.HashMap Nat (Array Param) := {}
   /-- 조인 포인트가 있어 디스패치 루프(`__b`/`switch`)로 방출 중인가 -/
   dispatch : Bool := false
+  /-- 트램폴린 대상 배치 (`--trampoline`일 때만 비어 있지 않다) -/
+  tramp : TrampInfo := {}
+  /-- 지금 방출 중인 함수가 트램폴린 대상인가 (= 바운스를 반환해도 되는가) -/
+  inTramp : Bool := false
   indent : Nat := 0
 
 structure St where
@@ -89,6 +128,27 @@ partial def collectJPs (b : FnBody) : Array (Nat × Array Param × FnBody) :=
   | .case _ _ _ alts => alts.foldl (fun acc a => acc ++ collectJPs a.body) #[]
   | .ret _ | .jmp _ _ | .unreachable => #[]
   | other => collectJPs other.body
+
+/-- 꼬리 호출 뒤에 붙는 RC 명령 (§4.6). 빌린(borrowed) 파라미터를 받는 함수를 부르면
+IR은 `let x := fap c ys; dec ys…; ret x` 꼴이 되므로, 꼬리 호출 판정이 `ret` 직전의
+inc/dec를 지나칠 수 있어야 한다. -/
+inductive TailRC where
+  | inc (x : VarId) (n : Nat) (checked persistent : Bool)
+  | dec (x : VarId) (n : Nat) (checked persistent : Bool)
+
+/-- `let x := …; <RC 명령들>; ret x` 모양이면 그 RC 명령들을 돌려준다.
+RC 명령이 결과 `x` 자신을 건드리면 꼬리 호출로 보지 않는다. `del`은 방출에서 no-op이라 버린다. -/
+partial def tailRCOps (x : VarId) : FnBody → Array TailRC → Option (Array TailRC)
+  | .ret (.var r), acc => if r == x then some acc else none
+  | .inc y n c p k, acc => if y == x then none else tailRCOps x k (acc.push (.inc y n c p))
+  | .dec y n c p k, acc => if y == x then none else tailRCOps x k (acc.push (.dec y n c p))
+  | .del y k, acc => if y == x then none else tailRCOps x k acc
+  | _, _ => none
+
+/-- 꼬리 호출이면 `(대상, 인자, 뒤따르는 RC 명령)` -/
+def tailCall? : FnBody → Option (Name × Array Arg × Array TailRC)
+  | .vdecl x _ (.fap c ys) k => (tailRCOps x k #[]).map fun ops => (c, ys, ops)
+  | _ => none
 
 /-- `let x := fap self ys; ret x` 형태의 자기 꼬리 호출이 존재하는가 -/
 partial def hasSelfTail (f : Name) (b : FnBody) : Bool :=
@@ -247,6 +307,32 @@ def emitRC (x : VarId) (op : String) (n : Nat) (checked : Bool) : M Unit := do
       else
         emitLn s!"{call};"
 
+/-- 꼬리 호출 앞으로 끌어올린 dec (§4.6 트램폴린).
+
+호출자 프레임은 바운스와 함께 사라지므로 "호출 뒤에 dec"를 "호출 앞에 dec"로 옮기는 것이
+원칙적으로 맞다 — 사라진 프레임의 참조를 미리 놓는 것뿐이다. 단 rc가 0에 닿는 경우
+(= 이 참조가 마지막)는 다르다: 파라미터는 빌린 것이라 callee의 사용은 카운트되지 않으므로,
+지금 해제하면 산 객체를 죽이는 셈이다. 그래서 그 경우만 rc를 1로 남겨 두고 해제를
+체인 끝(래퍼의 drain)으로 미룬다. 체인 도중 rc가 옳은 값보다 커지는 일은 없고
+(rc > 1이면 즉시 감소), 작아지는 일도 없다. -/
+def emitTailDec (x : VarId) (n : Nat) (checked : Bool) : M Unit := do
+  let v := vname x
+  let body :=
+    if n == 1 then
+      s!"if ({v}.rc > 1) {v}.rc--; else {trampPending}.push({v});"
+    else
+      s!"if ({v}.rc > {n}) {v}.rc -= {n}; else \{ {v}.rc -= {n - 1}; {trampPending}.push({v}); }"
+  if checked then emitLn s!"if (typeof {v} === \"object\") \{ {body} }"
+  else emitLn body
+
+/-- 꼬리 호출을 평탄화할 때, 뒤따르던 RC 명령을 호출 앞으로 옮겨 방출한다.
+inc를 앞으로 옮기는 건 항상 안전하다 (체인 동안 rc가 크면 in-place 갱신을 포기할 뿐). -/
+def emitHoistedRC (ops : Array TailRC) : M Unit := do
+  for op in ops do
+    match op with
+    | .inc x n c p => unless p do emitRC x "+" n c
+    | .dec x n c p => unless p do emitTailDec x n c
+
 mutual
 
 partial def emitCase (x : VarId) (xType : IRType) (alts : Array Alt) : M Unit := do
@@ -270,13 +356,24 @@ partial def emitBlock (b : FnBody) : M Unit := do
   match b with
   | .vdecl x t e k =>
     let ctx ← read
-    -- 자기 꼬리 호출: 파라미터 재대입 + continue로 루프에 흡수 (§4.6)
     if let .fap c ys := e then
-      if let .ret (.var r) := k then
-        if c == ctx.currName && r == x && !ctx.currParams.isEmpty then
+      if let some ops := tailRCOps x k #[] then
+        -- 자기 꼬리 호출: 파라미터 재대입 + continue로 루프에 흡수 (§4.6).
+        -- 뒤에 RC 명령이 붙은 모양은 끌어올리기가 필요하므로 아래 바운스에 맡긴다.
+        if c == ctx.currName && ops.isEmpty && !ctx.currParams.isEmpty then
           emitAssignments ctx.currParams ys
           if ctx.dispatch then emitLn "__b = 0; continue;" else emitLn "continue;"
           return
+        -- 같은 SCC 안의 꼬리 호출(트램폴린 모드): 인자를 슬롯에 싣고 바운스 표식을 반환한다.
+        -- 이 본체는 래퍼의 루프에서만 호출되므로 표식이 밖으로 새지 않는다 (§4.6).
+        if ctx.inTramp && ctx.tramp.scc[c]? == ctx.tramp.scc[ctx.currName]? then
+          if let some id := ctx.tramp.ids[c]? then
+            emitHoistedRC ops
+            for i in [0:ys.size] do
+              emitLn s!"{trampArgSlot i} = {argToJs ys[i]!};"
+            emitLn s!"{trampIdSlot} = {id};"
+            emitLn s!"return {trampMark};"
+            return
     emitVDecl x t e
     emitBlock k
   | .jdecl _ _ _ k => emitBlock k  -- 본문은 collectJPs가 수집, 디스패치 case로 방출
@@ -320,12 +417,14 @@ def emitFnDecl (d : Decl) : M Unit := do
   let jpMap : Std.HashMap Nat (Array Param) :=
     jps.foldl (fun m (i, ps, _) => m.insert i ps) {}
   let dispatch := !jps.isEmpty
-  withReader (fun c => { c with currName := f, currParams := xs, jpParams := jpMap, dispatch }) do
+  let isTramp := (← read).tramp.ids.contains f
+  let params := ", ".intercalate (xs.toList.map (vname ·.x))
+  withReader (fun c => { c with currName := f, currParams := xs, jpParams := jpMap, dispatch,
+                                inTramp := isTramp }) do
     let header :=
       if xs.isEmpty then s!"function {initFnName f}() \{"
-      else
-        let params := ", ".intercalate (xs.toList.map (vname ·.x))
-        s!"function {jsName f}({params}) \{"
+      else if isTramp then s!"function {tcFnName f}({params}) \{"
+      else s!"function {jsName f}({params}) \{"
     emitLn header
     withIndent do
       if dispatch then
@@ -350,5 +449,34 @@ def emitFnDecl (d : Decl) : M Unit := do
       else
         emitBlock body
     emitLn "}"
+    -- 트램폴린 래퍼: 바운스를 소진하는 루프. 바깥(비-꼬리 호출·pap·export)은 전부 이쪽을
+    -- 부르므로, 생 본체(`_tc_...`)는 오직 이 루프에서만 호출된다.
+    -- 분기는 같은 SCC 멤버로 한정되므로 케이스마다 arity를 정확히 맞춰 직접 호출한다
+    -- (테이블 폴백만 최대 arity로 통일 — 남는 인자는 JS가 그냥 무시한다).
+    if isTramp then
+      let info := (← read).tramp
+      let members := (info.scc[f]?.bind (info.members[·]?)).getD #[]
+      emitLn s!"function {jsName f}({params}) \{"
+      withIndent do
+        -- 이 트램폴린이 소유한 지연 dec 구간의 시작 (중첩 트램폴린은 자기 구간만 비운다)
+        emitLn s!"var __d = {trampPending}.length;"
+        emitLn s!"var __r = {tcFnName f}({params});"
+        if members.size > trampSwitchLimit then
+          let slots := ", ".intercalate ((List.range info.slots).map trampArgSlot)
+          emitLn s!"while (__r === {trampMark}) __r = {trampFnTable}[{trampIdSlot}]({slots});"
+        else
+          -- SCC 멤버로 분기하는 switch: 케이스마다 **직접 호출**이라 인라이닝이 산다
+          emitLn s!"while (__r === {trampMark}) switch ({trampIdSlot}) \{"
+          withIndent do
+            for i in [0:members.size] do
+              let m := members[i]!
+              let arity := ((← getDecl? m).map (·.params.size)).getD 0
+              let args := ", ".intercalate ((List.range arity).map trampArgSlot)
+              let label := if i == members.size - 1 then "default:" else s!"case {(info.ids[m]?).getD 0}:"
+              emitLn s!"{label} __r = {tcFnName m}({args}); break;"
+          emitLn "}"
+        emitLn s!"while ({trampPending}.length > __d) \{ var __o = {trampPending}.pop(); if (--__o.rc === 0) RT.lean_free(__o); }"
+        emitLn "return __r;"
+      emitLn "}"
 
 end EmitJS
