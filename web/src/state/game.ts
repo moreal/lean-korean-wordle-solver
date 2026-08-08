@@ -1,0 +1,242 @@
+import { batch, createSignal } from "solid-js";
+import { createStore, produce } from "solid-js/store";
+import { api } from "~/lib/lean";
+import { CYCLE } from "~/lib/types";
+import type { DecomposeRes, HistoryEntry, Mark, Suggestion, SuggestRes } from "~/lib/types";
+
+export interface SuggMsg {
+  text: string;
+  error: boolean;
+}
+
+/** web/app.js 의 state + DOM 갱신 함수들을 1:1로 옮긴 스토어.
+ *  DOM에 직접 쓰던 값(메시지·추천 목록·busy 등)은 전부 시그널이 되고,
+ *  show(...) 로 토글하던 가시성은 파생값으로 대체된다. */
+export function createGame() {
+  const [state, setState] = createStore({
+    started: false,
+    n: 0,
+    k: 10,
+    history: [] as HistoryEntry[],
+    /** 마지막으로 분해에 성공한 단어 — 타일 행과 함께 커밋된다 */
+    word: "",
+    jamo: "",
+    marks: [] as Mark[],
+    prefilled: [] as boolean[],
+    win: false,
+  });
+
+  // 폼 입력값 (원본은 비제어 input을 시작 시점에 읽었다)
+  const [nInput, setNInput] = createSignal("5");
+  const [kInput, setKInput] = createSignal("10");
+  const [wordInput, setWordInput] = createSignal("");
+
+  // 메시지·추천 영역
+  const [setupMsg, setSetupMsg] = createSignal<string | null>(null);
+  const [guessMsg, setGuessMsg] = createSignal<string | null>(null);
+  const [suggMsg, setSuggMsg] = createSignal<SuggMsg | null>(null);
+  const [suggestions, setSuggestions] = createSignal<Suggestion[]>([]);
+  const [totalText, setTotalText] = createSignal("");
+  const [suggHint, setSuggHint] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+
+  let wordInputEl: HTMLInputElement | undefined;
+
+  // 파생 가시성 — 원본의 show(...) 호출 지점들과 일치한다
+  const patternVisible = () => state.jamo !== "";
+  const prefillHintVisible = () => patternVisible() && state.prefilled.some(Boolean);
+
+  function clearGuess() {
+    setState({ word: "", jamo: "", marks: [], prefilled: [] });
+  }
+
+  /** 기록에서 자리까지 확정된(strike) 자모를 뽑는다. 확정 안 된 자리는 null.
+   *  근거: KoreanWordle/Feedback.lean의 compute는 answer[i] == guess[i]일 때만 그 자리에
+   *  strike를 내고, consistentWith는 기록 전체에 대해 compute g cand == p를 강제한다.
+   *  따라서 pattern[i] === "s"인 모든 기록에 대해, 추천되는 모든 후보는 그 자리에 반드시
+   *  같은 자모를 갖는다 — 프리필은 추측이 아니라 증명된 사실이다. */
+  function knownStrikes(): (string | null)[] {
+    const known = new Array<string | null>(state.n).fill(null);
+    for (const h of state.history) {
+      const jamoArr = [...h.jamo];
+      const patArr = [...h.pattern];
+      for (let i = 0; i < state.n; i++) if (patArr[i] === "s") known[i] = jamoArr[i];
+    }
+    return known;
+  }
+
+  /** 기록이 바뀌었을 때(주로 삭제), 사용자가 손대지 않고 남아 있는 자동 채움 초록만
+   *  되돌린다 — 손으로 바꾼 타일은 건드리지 않는다. */
+  function reconcilePrefill() {
+    if (!patternVisible()) return;
+    const known = knownStrikes();
+    const jamoArr = [...state.jamo];
+    setState(produce((s) => {
+      for (let i = 0; i < s.prefilled.length; i++) {
+        if (s.prefilled[i] && known[i] !== jamoArr[i]) {
+          s.prefilled[i] = false;
+          s.marks[i] = "o";
+        }
+      }
+    }));
+  }
+
+  let lastSuggestMs = Infinity; // 첫 호출은 항상 오래 걸린다고 가정해 대기 표시를 켠다
+
+  async function refreshSuggestions() {
+    const heavy = lastSuggestMs > 80; // 사전 전체(약 36만 단어)를 훑는 호출이라 느릴 수 있다
+    if (heavy) {
+      setBusy(true);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+    const t0 = performance.now();
+    const data = await api<SuggestRes>("/api/suggest", {
+      n: state.n,
+      k: state.k,
+      history: state.history.map((h) => ({ word: h.word, pattern: h.pattern })),
+    });
+    lastSuggestMs = performance.now() - t0;
+    setBusy(false);
+
+    if (data.error) {
+      batch(() => {
+        setSuggMsg({ text: data.error!, error: true });
+        setSuggHint(false);
+      });
+      return;
+    }
+    batch(() => {
+      setSuggMsg(null);
+      setTotalText(`(후보 ${data.total}개)`);
+      setSuggestions(data.suggestions);
+      setSuggHint(data.suggestions.length > 0);
+      if (data.total === 0) {
+        setSuggMsg({ text: "후보가 없습니다 — 지금까지의 입력이 서로 모순이거나, 정답이 사전에 없습니다.", error: false });
+      }
+    });
+  }
+
+  async function decomposeWord() {
+    const word = wordInput().trim();
+    batch(() => {
+      setGuessMsg(null);
+      clearGuess();
+    });
+    if (!word) return;
+    const data = await api<DecomposeRes>("/api/decompose", { word });
+    if (data.error) { setGuessMsg(data.error); return; }
+    if (data.size !== state.n) {
+      setGuessMsg(`'${word}'은(는) ${data.size}자모입니다 (기대: ${state.n}자모, 분해: ${data.jamo})`);
+      return;
+    }
+    const known = knownStrikes();
+    const jamoArr = [...data.jamo];
+    // 자모가 실제로 같은 자리에서만 초록을 넣는다 — 손으로 친 엉뚱한 단어에
+    // 잘못된 초록이 붙지 않도록 하는 안전장치.
+    const prefilled = jamoArr.map((c, i) => known[i] !== null && known[i] === c);
+    setState({
+      jamo: data.jamo,
+      word,
+      prefilled,
+      marks: prefilled.map((p) => (p ? "s" : "o") as Mark),
+    });
+  }
+
+  async function start() {
+    const n = parseInt(nInput(), 10);
+    const k = parseInt(kInput(), 10);
+    if (!Number.isInteger(n) || n < 1) { setSetupMsg("N은 1 이상의 자연수여야 합니다."); return; }
+    batch(() => {
+      setSetupMsg(null);
+      setState({
+        started: true,
+        n,
+        k: Number.isInteger(k) && k > 0 ? k : 10,
+        history: [],
+        word: "", jamo: "", marks: [], prefilled: [],
+        win: false,
+      });
+    });
+    await refreshSuggestions();
+    wordInputEl?.focus();
+  }
+
+  function reset() {
+    batch(() => {
+      setState({
+        started: false,
+        history: [],
+        word: "", jamo: "", marks: [], prefilled: [],
+        win: false,
+      });
+      setWordInput("");
+    });
+  }
+
+  /** 원본의 word input 리스너 — 분해 이후 입력을 다시 고치면, 지금 떠 있는 타일 행은
+   *  이전 단어 기준이라 그대로 커밋하면 기록과 화면이 어긋난다. 입력이 바뀌는 순간
+   *  닫아서 다시 「자모 분해」를 누르게 한다. */
+  function onWordInput(value: string) {
+    setWordInput(value);
+    if (patternVisible()) clearGuess();
+  }
+
+  function cycleMark(i: number) {
+    setState(produce((s) => {
+      s.marks[i] = CYCLE[s.marks[i]];
+      s.prefilled[i] = false; // 손댄 순간 "자동 채움" 표시는 의미가 없어진다
+    }));
+  }
+
+  async function commit() {
+    const pattern = state.marks.join("");
+    batch(() => {
+      setState(produce((s) => {
+        s.history.push({ word: s.word, jamo: s.jamo, pattern });
+      }));
+      setWordInput("");
+      clearGuess();
+    });
+    if ([...pattern].every((c) => c === "s")) {
+      batch(() => {
+        setState({ win: true });
+        setTotalText("");
+        setSuggestions([]);
+        setSuggMsg(null);
+        setSuggHint(false);
+      });
+      return;
+    }
+    setState({ win: false });
+    await refreshSuggestions();
+    wordInputEl?.focus();
+  }
+
+  async function deleteHistory(idx: number) {
+    batch(() => {
+      setState(produce((s) => { s.history.splice(idx, 1); }));
+      setState({ win: false });
+    });
+    reconcilePrefill();
+    await refreshSuggestions();
+  }
+
+  function pickSuggestion(word: string) {
+    setWordInput(word);
+    void decomposeWord();
+  }
+
+  return {
+    state,
+    nInput, setNInput,
+    kInput, setKInput,
+    wordInput, onWordInput,
+    setupMsg, guessMsg, suggMsg,
+    suggestions, totalText, suggHint, busy,
+    patternVisible, prefillHintVisible,
+    registerWordInput: (el: HTMLInputElement) => { wordInputEl = el; },
+    start, reset, decomposeWord, cycleMark, commit, deleteHistory, pickSuggestion,
+  };
+}
+
+export type Game = ReturnType<typeof createGame>;

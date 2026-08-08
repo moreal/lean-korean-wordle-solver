@@ -5,4 +5,3 @@ data/words.txt
 # EmitJS 산출물
 out/
 tests/emitjs/build/
-web/emitjs/

@@ -2,7 +2,7 @@
 
 > 상태: **phase 0–4 구현 완료** (2026-08-03) — [`emit-js/`](emit-js/README.md) 참조.
 > 솔버가 Node에서 네이티브와 동일 출력으로 동작하고(차등 테스트 `scripts/emitjs-difftest.sh`),
-> 브라우저 데모(`scripts/emit-web.sh` → `web/emitjs.html`)까지 포함.
+> 브라우저 데모(`scripts/emit-web.sh` → `web/`의 SolidStart 앱)까지 포함.
 > 구현이 플랜과 갈라진 지점은 emit-js/README.md의 「플랜과 다른 점」에 기록.
 >
 > 초안: 2026-08-02

@@ -1,0 +1,14 @@
+node_modules/
+.vinxi/
+.output/
+# vinxi 가 app.config.ts 로드 중 남기는 임시 파일 (비정상 종료 시 잔존)
+app.config.timestamp_*.js
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# scripts/emit-web.sh 가 복사해 넣는 Lean 방출 산출물
+public/emitjs/

@@ -19,9 +19,9 @@ emit-js/.lake/build/bin/emitjs --path .lake/build/lib/lean \
 cp emit-js/runtime/runtime.js out/
 node out/kwordle.mjs data/words.txt
 
-# 브라우저 데모 (WebJS.lean의 순수 JSON API를 export)
+# 브라우저 데모 (WebJS.lean의 순수 JSON API를 export → web/ 의 SolidStart 앱이 사용)
 ./scripts/emit-web.sh
-(cd web && python3 -m http.server 8000)   # → http://localhost:8000/emitjs.html
+(cd web && corepack yarn dev)   # → http://localhost:3000
 
 # 차등 테스트 (인터프리터/네이티브와 stdout 비교 — 기본·트램폴린 두 모드 모두)
 ./scripts/emitjs-difftest.sh

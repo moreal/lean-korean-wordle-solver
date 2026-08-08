@@ -52,15 +52,11 @@ $ lake exe kwordle
 자모가 겹치지 않으면서 흔한 자모를 많이 덮는 단어가 먼저 나오고, 힌트가 쌓이면
 green 유지·yellow 재배치·gray 배제를 모두 만족하는 후보만 남습니다.
 
-## Web UI
+## Web 데모 — 브라우저에서 네이티브 JS로 실행
 
-```sh
-lake exe kwordle-web [사전경로=data/words.txt] [포트=8080]
-```
-
-Lean 표준 라이브러리의 `Std.Http` 내장 서버(v4.31.0에 도입)만으로 동작하며 외부 의존성이
-없습니다. 서버가 시작할 때 사전을 1회 로드해 상주하고, 브라우저에서
-`http://127.0.0.1:8080` 을 열면:
+서버 없이 브라우저 안에서 솔버를 통째로 돌리는 Lean 4 → JavaScript 백엔드가
+[`emit-js/`](emit-js/README.md)에 있고 (설계: [EMIT_JS_PLAN.md](EMIT_JS_PLAN.md)),
+데모 UI는 [`web/`](web/)의 SolidStart(SolidJS) 앱입니다.
 
 1. 자모 개수 N을 입력하면 첫 추천이 나옵니다.
 2. 추측한 단어를 입력하고 「자모 분해」를 누르면 자모 타일이 생깁니다.
@@ -70,26 +66,31 @@ Lean 표준 라이브러리의 `Std.Http` 내장 서버(v4.31.0에 도입)만으
 처음 들어오면 4단계 사용법 팝업이 자동으로 뜹니다(다시 보려면 우측 상단 `?` 버튼).
 기록에서 이미 초록(자리 일치)으로 확정된 자리는 다음 추측에서 자동으로 미리 채워집니다.
 
-API는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.lean`의 순수 함수):
-
-| 엔드포인트 | 요청 | 응답 |
-| --- | --- | --- |
-| `POST /api/decompose` | `{"word": "무상"}` | `{"word", "jamo", "size"}` |
-| `POST /api/suggest` | `{"n": 5, "k": 5, "history": [{"word": "비상", "pattern": "oosss"}]}` | `{"total", "suggestions": [{"word", "jamo", "score"}]}` |
-
-`web/index.html`·`web/app.css`·`web/app.js`는 매 요청마다 다시 읽으므로 서버 재시작 없이
-UI를 수정할 수 있습니다(`web/app.js`가 두 UI의 공용 렌더링·이벤트 로직, `web/app.css`가
-공용 스타일). 서버는 HTTP 전용이라 공개 배포 시에는 TLS를 처리하는 리버스 프록시 뒤에 두세요.
-
-## EmitJS — 브라우저에서 네이티브 JS로 실행 (실험)
-
-서버 없이 브라우저 안에서 솔버를 돌리는 Lean 4 → JavaScript 백엔드가
-[`emit-js/`](emit-js/README.md)에 있습니다 (설계: [EMIT_JS_PLAN.md](EMIT_JS_PLAN.md)).
+로컬 실행 (Node.js 24+, corepack의 yarn berry 사용 — `nodeLinker: pnpm`, PnP 미사용):
 
 ```sh
-./scripts/emit-web.sh                    # WebJS.lean → web/emitjs/kwordle-web.mjs
-(cd web && python3 -m http.server 8000)  # → http://localhost:8000/emitjs.html
+cd web
+corepack yarn install
+corepack yarn fetch-words   # 단어 목록이 없다면 (scripts/fetch-words.sh)
+corepack yarn emit          # Lean → JS 방출 + public/emitjs/ 에 복사 (scripts/emit-web.sh)
+corepack yarn dev           # 개발 서버 → http://localhost:3000
+corepack yarn build         # 정적 사이트 prerender → .output/public
 ```
+
+방출된 Lean 모듈(`web/public/emitjs/`)은 번들에 넣지 않고 정적 자산으로 동적 로드하므로,
+Lean 쪽을 다시 방출해도(`yarn emit`) 프런트엔드 재빌드가 필요 없습니다.
+
+경계는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.lean`의 순수 함수,
+JS 래퍼는 `WebJS.lean`):
+
+| 함수 | 요청 | 응답 |
+| --- | --- | --- |
+| `wjsDecompose` | `{"word": "무상"}` | `{"word", "jamo", "size"}` |
+| `wjsSuggest` | `{"n": 5, "k": 5, "history": [{"word": "비상", "pattern": "oosss"}]}` | `{"total", "suggestions": [{"word", "jamo", "score"}]}` |
+
+GitHub Pages 배포(`.github/workflows/deploy-pages.yml`)는 이 앱의 정적 빌드를 올립니다.
+prerender된 HTML의 자산 참조는 빌드 후 단계(`web/scripts/postbuild.mjs`)가 전부 상대
+경로로 만들어 `/<repo>/` 하위 경로에서도 그대로 동작합니다.
 
 CLI를 Node로 돌리거나 차등 테스트를 하려면:
 
@@ -128,8 +129,8 @@ lake test    # Tests.lean의 #guard 스위트 — 컴파일 성공 = 테스트 �
 | `KoreanWordle` | 판정(`Feedback`)·사전·랭킹(`Solver`)·Web API 순수 로직(`Api`) |
 | `Tests` | `lake test`용 `#guard` 스위트 |
 | `kwordle` | CLI/REPL 실행 파일 (`Main.lean`) |
-| `kwordle-web` | Web UI 서버 실행 파일 (`WebMain.lean` + `web/index.html`) |
-| `web/app.css`, `web/app.js` | `web/index.html`·`web/emitjs.html` 공용 스타일·UI 로직 (사용법 팝업, 자동 프리필 등) |
+| `WebJS` | EmitJS 경계 래퍼 (`WebJS.lean` — 브라우저 데모가 직접 호출하는 순수 함수들) |
+| `web/` | 브라우저 데모의 SolidStart(SolidJS) 앱 — GitHub Pages 배포 대상 (사용법 팝업, 자동 프리필 등) |
 
 꼬들(두벌식 낱자, ㅐㅔㅒㅖ 유지) 방식 분해도 `KoreanJamo.kordle`로 들어 있어
 `Main.lean`의 `tables` 정의 하나만 바꾸면 전환됩니다.

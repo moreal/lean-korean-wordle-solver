@@ -1,6 +1,6 @@
 name = "KoreanWordle"
 version = "0.1.0"
-defaultTargets = ["kwordle", "kwordle-web"]
+defaultTargets = ["kwordle"]
 testDriver = "Tests"
 
 [[lean_lib]]
@@ -18,7 +18,3 @@ name = "WebJS"
 [[lean_exe]]
 name = "kwordle"
 root = "Main"
-
-[[lean_exe]]
-name = "kwordle-web"
-root = "WebMain"

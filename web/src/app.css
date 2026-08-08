@@ -1,5 +1,5 @@
-/* web/app.css — index.html(로컬 서버)과 emitjs.html(GitHub Pages) 공용 스타일.
-   emitjs.html의 로딩 오버레이 스타일만 예외로 그 파일에 인라인으로 남아 있다
+/* 앱 전역 스타일 (구 web/app.css 그대로 — raw HTML 데모에서 SolidStart로 마이그레이션).
+   로딩 오버레이 스타일만 예외로 entry-server.tsx의 문서 템플릿에 인라인되어 있다
    (622KB 모듈이 도착하기 전, 첫 페인트부터 스플래시가 보여야 하기 때문). */
 
 :root {
