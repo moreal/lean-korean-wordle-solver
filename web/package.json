@@ -22,5 +22,11 @@
   "devDependencies": {
     "@types/node": "^24",
     "typescript": "^5"
+  },
+  "resolutions": {
+    "babel-plugin-jsx-dom-expressions/parse5": "^8.1.1",
+    "node-gyp/tar": "^8.0.0",
+    "seroval": "^1.6.8",
+    "seroval-plugins": "^1.6.8"
   }
 }
