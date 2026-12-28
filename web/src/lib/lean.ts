@@ -27,19 +27,24 @@ function stringValue(obj: unknown): string {
   return RT!.lean_string_append(RT!.lean_mk_string(""), obj).s;
 }
 
+function callLean(path: string, req: unknown): unknown {
+  switch (path) {
+    case "/api/decompose": return M!.roots["wjsDecompose"](req);
+    case "/api/find-word": return M!.roots["wjsFindWord"](dict, req);
+    default: return M!.roots["wjsSuggest"](dict, req);
+  }
+}
+
 /** index.html의 fetch 기반 api(path, body)와 같은 시그니처 — UI 쪽은 경계를 모른다. */
 export async function api<T>(path: string, body: unknown): Promise<T> {
   const req = RT!.lean_mk_string(JSON.stringify(body));
-  const out = path === "/api/decompose"
-    ? M!.roots["wjsDecompose"](req)
-    : M!.roots["wjsSuggest"](dict, req);
-  return JSON.parse(stringValue(out)) as T;
+  return JSON.parse(stringValue(callLean(path, req))) as T;
 }
 
 /** 메인 스레드가 막히기 전에 반드시 한 프레임 그려지도록 양보한다. 더블 rAF는 숨겨진
  *  탭에서 절대 안 오므로 타임아웃 안전망을 함께 건다 — 없으면 백그라운드 탭에서 로딩이
  *  영원히 멈춘 것처럼 보인다. */
-function paint(): Promise<void> {
+export function nextPaint(): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
     const fin = () => { if (!done) { done = true; resolve(); } };
@@ -85,7 +90,7 @@ export async function bootLean(cb: BootProgress): Promise<{ note: string }> {
   const t0 = performance.now();
 
   cb.phase("Lean 모듈을 준비하는 중…");
-  await paint();
+  await nextPaint();
   // 페이지 URL 기준 상대 경로로 풀어야 GitHub Pages의 /<repo>/ 하위 경로에서도 맞는다.
   const [m, rt] = await Promise.all([
     import(/* @vite-ignore */ new URL("./emitjs/kwordle-web.mjs", document.baseURI).href),
@@ -104,7 +109,7 @@ export async function bootLean(cb: BootProgress): Promise<{ note: string }> {
 
   cb.phase("사전을 만드는 중… (36만 단어를 자모로 분해합니다. 잠깐 멈춘 것처럼 보일 수 있어요)");
   cb.progress(null);
-  await paint();
+  await nextPaint();
   dict = M.roots["wjsLoadDict"](RT.lean_mk_string(text));
   RT.lean_mark_persistent(dict); // UI가 계속 재사용 — 항상 공유 판정
   const n = M.roots["wjsDictSize"](dict) as number;

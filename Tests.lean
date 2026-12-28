@@ -196,6 +196,15 @@ private def suggWords (j : Json) : Option (Array String) := do
 #guard suggWords (Api.handleSuggest full dupDict (apiReq 4 5 [("밖", "soss")]))
     == some #["볶"]
 
+#guard Api.handleSuggest full tinyDict (Json.mkObj [("n", toJson 5), ("k", toJson 5),
+      ("history", Json.arr #[Json.mkObj [("jamo", Json.str "ㅂㅣㅅㅏㅇ"), ("pattern", Json.str "oosss")]])])
+    == Api.handleSuggest full tinyDict (apiReq 5 5 [("비상", "oosss")])
+
+#guard strField (Api.handleFindWord tinyDict (Json.mkObj [("jamo", Json.str "ㅁㅜㅅㅏㅇ")])) "word"
+    == some "무상"
+#guard (Api.handleFindWord tinyDict (Json.mkObj [("jamo", Json.str "ㅁㅠㅅㅏㅇ")])).compress
+    == "{\"word\":null}"
+
 -- 오류: 자모 수 불일치, 잘못된 패턴, 필수 필드 누락
 #guard (strField (Api.handleSuggest full tinyDict (apiReq 5 5 [("개", "oosss")])) "error").isSome
 #guard (strField (Api.handleSuggest full tinyDict (apiReq 5 5 [("비상", "ooxss")])) "error").isSome

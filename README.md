@@ -63,6 +63,13 @@ green 유지·yellow 재배치·gray 배제를 모두 만족하는 후보만 남
 3. 타일을 눌러 게임에서 받은 판정을 지정하고(회색 o → 노랑 b → 초록 s 순환)
    「기록에 추가」하면 후보가 좁혀지고 다음 추천이 나옵니다.
 
+「스크린샷으로 채우기」에서 게임 화면을 고르거나 붙여넣으면 1~3단계를 건너뜁니다. 게임판에서 자모와 색을 읽어
+자모 개수와 기록을 채우고 바로 다음 추천을 냅니다. 이미지는 브라우저 밖으로 나가지 않습니다.
+
+- 기록에 스크린샷에서 잘라 낸 줄이 함께 표시되고, 잘못 읽은 타일은 눌러서 고칩니다. 확실하지 않은 타일은 붉은 테두리로 표시됩니다.
+- 회색·노랑·초록 타일과 고딕 계열 글꼴의 기본 자모 24개를 읽습니다. 명조나 장식 글꼴은 잘못 읽을 수 있습니다.
+- 인식기(`web/src/lib/screenshot/`)는 타일을 찾아 글자를 자모별 획 모양(`jamo-shapes.ts`)과 비교하는 순수 TypeScript라서 따로 내려받는 모델이 없습니다.
+
 처음 들어오면 4단계 사용법 팝업이 자동으로 뜹니다(다시 보려면 우측 상단 `?` 버튼).
 기록에서 이미 초록(자리 일치)으로 확정된 자리는 다음 추측에서 자동으로 미리 채워집니다.
 
@@ -74,19 +81,23 @@ corepack yarn install
 corepack yarn fetch-words   # 단어 목록이 없다면 (scripts/fetch-words.sh)
 corepack yarn emit          # Lean → JS 방출 + public/emitjs/ 에 복사 (scripts/emit-web.sh)
 corepack yarn dev           # 개발 서버 → http://localhost:3000
+corepack yarn test          # 스크린샷 인식 테스트 (빌드 불필요)
 corepack yarn build         # 정적 사이트 prerender → .output/public
 ```
 
 방출된 Lean 모듈(`web/public/emitjs/`)은 번들에 넣지 않고 정적 자산으로 동적 로드하므로,
 Lean 쪽을 다시 방출해도(`yarn emit`) 프런트엔드 재빌드가 필요 없습니다.
 
-경계는 무상태 JSON 두 개입니다 (도메인 로직은 `KoreanWordle/Api.lean`의 순수 함수,
+경계는 무상태 JSON 세 개입니다 (도메인 로직은 `KoreanWordle/Api.lean`의 순수 함수,
 JS 래퍼는 `WebJS.lean`):
 
 | 함수 | 요청 | 응답 |
 | --- | --- | --- |
 | `wjsDecompose` | `{"word": "무상"}` | `{"word", "jamo", "size"}` |
+| `wjsFindWord` | `{"jamo": "ㅁㅜㅅㅏㅇ"}` | `{"word": "무상"}` (사전에 없으면 `null`) |
 | `wjsSuggest` | `{"n": 5, "k": 5, "history": [{"word": "비상", "pattern": "oosss"}]}` | `{"total", "suggestions": [{"word", "jamo", "score"}]}` |
+
+`wjsSuggest`의 기록은 `"word"` 대신 `"jamo": "ㅂㅣㅅㅏㅇ"`으로도 줄 수 있습니다.
 
 GitHub Pages 배포(`.github/workflows/deploy-pages.yml`)는 이 앱의 정적 빌드를 올립니다.
 prerender된 HTML의 자산 참조는 빌드 후 단계(`web/scripts/postbuild.mjs`)가 전부 상대

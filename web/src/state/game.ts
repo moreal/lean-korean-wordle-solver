@@ -1,8 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 import { api } from "~/lib/lean";
+import type { ScreenshotBoard } from "~/lib/screenshot/load-screenshot";
 import { CYCLE } from "~/lib/types";
-import type { DecomposeRes, HistoryEntry, Mark, Suggestion, SuggestRes } from "~/lib/types";
+import type { DecomposeRes, FindWordRes, HistoryEntry, Mark, Suggestion, SuggestRes } from "~/lib/types";
 
 export interface SuggMsg {
   text: string;
@@ -93,7 +94,7 @@ export function createGame() {
     const data = await api<SuggestRes>("/api/suggest", {
       n: state.n,
       k: state.k,
-      history: state.history.map((h) => ({ word: h.word, pattern: h.pattern })),
+      history: state.history.map((h) => ({ jamo: h.jamo, pattern: h.pattern })),
     });
     lastSuggestMs = performance.now() - t0;
     setBusy(false);
@@ -142,21 +143,27 @@ export function createGame() {
     });
   }
 
-  async function start() {
-    const n = parseInt(nInput(), 10);
+  function beginGame(n: number, history: HistoryEntry[]) {
     const k = parseInt(kInput(), 10);
-    if (!Number.isInteger(n) || n < 1) { setSetupMsg("N은 1 이상의 자연수여야 합니다."); return; }
     batch(() => {
       setSetupMsg(null);
+      setGuessMsg(null);
+      setWordInput("");
       setState({
         started: true,
         n,
         k: Number.isInteger(k) && k > 0 ? k : 10,
-        history: [],
+        history,
         word: "", jamo: "", marks: [], prefilled: [],
         win: false,
       });
     });
+  }
+
+  async function start() {
+    const n = parseInt(nInput(), 10);
+    if (!Number.isInteger(n) || n < 1) { setSetupMsg("N은 1 이상의 자연수여야 합니다."); return; }
+    beginGame(n, []);
     await refreshSuggestions();
     wordInputEl?.focus();
   }
@@ -188,6 +195,57 @@ export function createGame() {
     }));
   }
 
+  async function findWord(jamo: string): Promise<string | null> {
+    return (await api<FindWordRes>("/api/find-word", { jamo })).word;
+  }
+
+  async function updateSuggestions() {
+    const isWon = state.history.some((h) => [...h.pattern].every((mark) => mark === "s"));
+    setState({ win: isWon });
+    if (!isWon) {
+      await refreshSuggestions();
+      return;
+    }
+    batch(() => {
+      setTotalText("");
+      setSuggestions([]);
+      setSuggMsg(null);
+      setSuggHint(false);
+    });
+  }
+
+  async function startFromScreenshot(board: ScreenshotBoard) {
+    const history = await Promise.all(board.rows.map(async ({ tiles, imageUrl }): Promise<HistoryEntry> => {
+      const jamo = tiles.map((tile) => tile.jamo).join("");
+      return {
+        word: await findWord(jamo),
+        jamo,
+        pattern: tiles.map((tile) => tile.mark).join(""),
+        screenshot: { imageUrl, doubtfulTiles: tiles.map((tile) => tile.isDoubtful) },
+      };
+    }));
+    setNInput(String(board.columns));
+    beginGame(board.columns, history);
+    await updateSuggestions();
+  }
+
+  async function correctTile(row: number, column: number, tile: { jamo: string; mark: Mark }) {
+    const { jamo, pattern } = state.history[row];
+    const correctedJamo = [...jamo].with(column, tile.jamo).join("");
+    const word = await findWord(correctedJamo);
+    setState("history", row, produce((h) => {
+      h.word = word;
+      h.jamo = correctedJamo;
+      h.pattern = [...pattern].with(column, tile.mark).join("");
+      if (h.screenshot) h.screenshot.doubtfulTiles[column] = false;
+    }));
+    reconcilePrefill();
+    await updateSuggestions();
+  }
+
+  const hasDoubtfulTile = () =>
+    state.history.some((h) => h.screenshot?.doubtfulTiles.some(Boolean));
+
   async function commit() {
     const pattern = state.marks.join("");
     batch(() => {
@@ -197,28 +255,14 @@ export function createGame() {
       setWordInput("");
       clearGuess();
     });
-    if ([...pattern].every((c) => c === "s")) {
-      batch(() => {
-        setState({ win: true });
-        setTotalText("");
-        setSuggestions([]);
-        setSuggMsg(null);
-        setSuggHint(false);
-      });
-      return;
-    }
-    setState({ win: false });
-    await refreshSuggestions();
-    wordInputEl?.focus();
+    await updateSuggestions();
+    if (!state.win) wordInputEl?.focus();
   }
 
   async function deleteHistory(idx: number) {
-    batch(() => {
-      setState(produce((s) => { s.history.splice(idx, 1); }));
-      setState({ win: false });
-    });
+    setState(produce((s) => { s.history.splice(idx, 1); }));
     reconcilePrefill();
-    await refreshSuggestions();
+    await updateSuggestions();
   }
 
   function pickSuggestion(word: string) {
@@ -235,7 +279,8 @@ export function createGame() {
     suggestions, totalText, suggHint, busy,
     patternVisible, prefillHintVisible,
     registerWordInput: (el: HTMLInputElement) => { wordInputEl = el; },
-    start, reset, decomposeWord, cycleMark, commit, deleteHistory, pickSuggestion,
+    hasDoubtfulTile,
+    start, startFromScreenshot, correctTile, reset, decomposeWord, cycleMark, commit, deleteHistory, pickSuggestion,
   };
 }
 

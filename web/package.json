@@ -6,6 +6,7 @@
     "dev": "vite dev",
     "build": "vite build && node scripts/postbuild.mjs",
     "preview": "vite preview",
+    "test": "node --test \"tests/*.test.ts\"",
     "fetch-words": "bash ../scripts/fetch-words.sh",
     "emit": "bash ../scripts/emit-web.sh"
   },

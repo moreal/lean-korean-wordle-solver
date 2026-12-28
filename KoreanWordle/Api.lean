@@ -34,20 +34,35 @@ def handleDecompose (t : Tables) (req : Json) : Json :=
         ("jamo", Json.str (jamoStr g)),
         ("size", toJson g.size)]
 
-/-- 기록 한 건(`{"word": …, "pattern": …}`)을 검증하고 (자모, 판정) 쌍으로 바꾼다. -/
-private def parseStep (t : Tables) (n : Nat) (step : Json) :
-    Except String (Array Char × Array Mark) := do
+private def parseGuess (t : Tables) (step : Json) : Except String (Array Char) := do
+  if let .ok jamo := getStrField step "jamo" then
+    return jamo.toList.toArray
   let w ← getStrField step "word"
-  let p ← getStrField step "pattern"
   let some g := decompose t w
     | throw s!"'{w}'은(는) 한글 음절로만 이루어진 단어가 아닙니다"
+  return g
+
+/-- 기록 한 건(`{"word" 또는 "jamo": …, "pattern": …}`)을 검증하고 (자모, 판정) 쌍으로 바꾼다. -/
+private def parseStep (t : Tables) (n : Nat) (step : Json) :
+    Except String (Array Char × Array Mark) := do
+  let g ← parseGuess t step
+  let p ← getStrField step "pattern"
   if g.size != n then
-    throw s!"'{w}'은(는) {g.size}자모입니다 (기대: {n}자모, 분해: {jamoStr g})"
+    throw s!"'{jamoStr g}'은(는) {g.size}자모입니다 (기대: {n}자모)"
   let some marks := parsePattern p
     | throw s!"패턴은 s(strike)·b(ball)·o(out)로만 구성돼야 합니다 (입력: '{p}')"
   if marks.size != n then
     throw s!"패턴 길이가 {marks.size}입니다 (기대: {n})"
   return (g, marks)
+
+/-- `{"jamo": "ㅁㅜㅅㅏㅇ"}` → `{"word": "무상"}`. 사전에 없는 자모 열이면 `{"word": null}`. -/
+def handleFindWord (dict : Array Entry) (req : Json) : Json :=
+  match getStrField req "jamo" with
+  | .error e => errJson e
+  | .ok jamo =>
+    let target := jamo.toList.toArray
+    let word := (dict.find? (·.jamo == target)).map (·.word)
+    Json.mkObj [("word", toJson word)]
 
 private def suggestCore (t : Tables) (dict : Array Entry) (req : Json) :
     Except String Json := do
@@ -71,6 +86,7 @@ private def suggestCore (t : Tables) (dict : Array Entry) (req : Json) :
 
 /-- `{"n": 5, "k": 5, "history": [{"word": "비상", "pattern": "oosss"}, …]}` →
 `{"total": 후보 수, "suggestions": [{"word", "jamo", "score"}, …]}`.
+기록의 추측은 `"word"` 대신 `"jamo": "ㅂㅣㅅㅏㅇ"`으로도 줄 수 있다.
 매 요청에 전체 기록을 받는 무상태 방식이라 서버에 세션이 없다. -/
 def handleSuggest (t : Tables) (dict : Array Entry) (req : Json) : Json :=
   match suggestCore t dict req with

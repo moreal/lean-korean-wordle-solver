@@ -1,5 +1,7 @@
 export type Mark = "o" | "b" | "s";
 
+export const JAMO_LETTERS = [..."ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎㅏㅑㅓㅕㅗㅛㅜㅠㅡㅣ"];
+
 export const CYCLE: Record<Mark, Mark> = { o: "b", b: "s", s: "o" };
 export const MARK_LABEL: Record<Mark, string> = {
   o: "미포함",
@@ -7,10 +9,16 @@ export const MARK_LABEL: Record<Mark, string> = {
   s: "자리까지 일치",
 };
 
+export interface ScreenshotSource {
+  imageUrl: string;
+  doubtfulTiles: boolean[];
+}
+
 export interface HistoryEntry {
-  word: string;
+  word: string | null;
   jamo: string;
   pattern: string;
+  screenshot?: ScreenshotSource;
 }
 
 export interface Suggestion {
@@ -24,6 +32,10 @@ export interface DecomposeRes {
   error?: string;
   jamo: string;
   size: number;
+}
+
+export interface FindWordRes {
+  word: string | null;
 }
 
 /** KoreanWordle/Api.lean handleSuggest 응답 */

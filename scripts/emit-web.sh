@@ -12,7 +12,7 @@ lake build WebJS
 mkdir -p web/public/emitjs
 emit-js/.lake/build/bin/emitjs \
   --path .lake/build/lib/lean \
-  --root wjsLoadDict --root wjsDictSize --root wjsDecompose --root wjsSuggest \
+  --root wjsLoadDict --root wjsDictSize --root wjsDecompose --root wjsFindWord --root wjsSuggest \
   --out web/public/emitjs/kwordle-web.mjs \
   WebJS
 cp emit-js/runtime/runtime.js web/public/emitjs/
