@@ -28,6 +28,10 @@ private def parseReq (req : String) : Json :=
 def wjsDecompose (req : String) : String :=
   (handleDecompose wjsTables (parseReq req)).compress
 
+/-- `{"jamo": …}` → 사전에서 찾은 단어 JSON (Api.handleFindWord 참조) -/
+def wjsFindWord (dict : Array Entry) (req : String) : String :=
+  (handleFindWord dict (parseReq req)).compress
+
 /-- `{"n", "k", "history"}` → 추천 JSON (Api.handleSuggest 참조) -/
 def wjsSuggest (dict : Array Entry) (req : String) : String :=
   (handleSuggest wjsTables dict (parseReq req)).compress

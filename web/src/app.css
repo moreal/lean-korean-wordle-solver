@@ -97,7 +97,19 @@ ul.sugg .sc { margin-left: auto; }
 .hist-item:first-child { padding-top: 0; }
 .hist-item:last-child { padding-bottom: 0; }
 .hist-item .w { font-weight: 700; min-width: 4.5rem; }
-.hist-item button { margin-left: auto; }
+.hist-item > button { margin-left: auto; }
+.hist-item.from-screenshot { flex-wrap: wrap; }
+.screenshot-row { order: 1; flex-basis: 100%; }
+.screenshot-row > * + * { margin-top: .45rem; }
+.screenshot-board { display: grid; gap: .35rem; max-width: calc(var(--columns) * (var(--tile) + .35rem)); }
+.screenshot-board img { display: block; width: 100%; border-radius: .3rem; }
+.screenshot-board .tiles { display: grid; grid-template-columns: repeat(var(--columns), 1fr); }
+.screenshot-board .tile { width: auto; height: auto; aspect-ratio: 1; }
+.tile.doubtful { box-shadow: 0 0 0 3px var(--error); }
+.tile.choice { background: transparent; color: var(--text); border: 1px solid var(--border); cursor: pointer; }
+.tile-editor > * + * { margin-top: .45rem; }
+.tile-editor .tile { cursor: pointer; }
+.tile-editor .tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
 .total { font-size: .85rem; color: var(--muted); }
 
 #game { display: flex; flex-direction: column; gap: 1.15rem; }

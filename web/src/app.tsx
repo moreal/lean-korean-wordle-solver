@@ -4,6 +4,7 @@ import { GuessCard } from "~/components/GuessCard";
 import { HelpDialog } from "~/components/HelpDialog";
 import { HistoryCard } from "~/components/HistoryCard";
 import { LoadingOverlay } from "~/components/LoadingOverlay";
+import { ScreenshotCard } from "~/components/ScreenshotCard";
 import { SetupCard } from "~/components/SetupCard";
 import { SuggestionsCard } from "~/components/SuggestionsCard";
 import { bootLean } from "~/lib/lean";
@@ -61,6 +62,7 @@ export default function App() {
           >?</button>
         </header>
 
+        <ScreenshotCard game={game} booted={boot.booted} />
         <SetupCard game={game} booted={boot.booted} />
 
         <div id="game" hidden={!game.state.started}>
