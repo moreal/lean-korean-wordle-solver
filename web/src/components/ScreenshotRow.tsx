@@ -1,5 +1,5 @@
 import { createSignal, For, Index, Show } from "solid-js";
-import { JAMO_LETTERS, MARK_LABEL } from "~/lib/types";
+import { JAMO_LETTERS, MARK_CAPTION, MARK_LABEL } from "~/lib/types";
 import type { HistoryEntry, Mark, ScreenshotSource } from "~/lib/types";
 import type { Game } from "~/state/game";
 
@@ -13,31 +13,32 @@ interface TileValue {
 function TileEditor(props: { value: TileValue; onChange: (value: TileValue) => void; onConfirm: () => void }) {
   return (
     <div class="tile-editor">
-      <div class="tiles" role="group" aria-label="자모 고치기">
+      <div class="tiles choices" role="group" aria-label="자모 고치기">
         <For each={JAMO_LETTERS}>
           {(jamo) => (
             <button
               type="button"
-              class="tile small choice"
+              class="tile choice"
               aria-pressed={props.value.jamo === jamo}
               onClick={() => props.onChange({ ...props.value, jamo })}
             >{jamo}</button>
           )}
         </For>
       </div>
-      <div class="row" role="group" aria-label="판정 고치기">
+      <div class="tiles captioned" role="group" aria-label="판정 고치기">
         <For each={MARKS}>
           {(mark) => (
             <button
               type="button"
-              class={`tile small ${mark}`}
+              class={`tile ${mark}`}
+              data-caption={MARK_CAPTION[mark]}
               aria-label={MARK_LABEL[mark]}
               aria-pressed={props.value.mark === mark}
               onClick={() => props.onChange({ ...props.value, mark })}
             >{props.value.jamo}</button>
           )}
         </For>
-        <button type="button" onClick={() => props.onConfirm()}>확인</button>
+        <button type="button" class="push-end" onClick={() => props.onConfirm()}>확인</button>
       </div>
     </div>
   );

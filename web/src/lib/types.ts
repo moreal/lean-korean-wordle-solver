@@ -8,6 +8,7 @@ export const MARK_LABEL: Record<Mark, string> = {
   b: "포함, 다른 자리",
   s: "자리까지 일치",
 };
+export const MARK_CAPTION: Record<Mark, string> = { o: "없음", b: "있음", s: "일치" };
 
 export interface ScreenshotSource {
   imageUrl: string;
@@ -19,6 +20,12 @@ export interface HistoryEntry {
   jamo: string;
   pattern: string;
   screenshot?: ScreenshotSource;
+}
+
+export interface SavedGame {
+  n: number;
+  k: number;
+  history: HistoryEntry[];
 }
 
 export interface Suggestion {
