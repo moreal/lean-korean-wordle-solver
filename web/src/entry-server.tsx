@@ -28,7 +28,7 @@ const OVERLAY_CSS = `
   }
   .load-tile .face.back { transform: rotateX(180deg); }
   .load-tile .face.back.s { background: var(--s); }
-  .load-tile .face.back.b { background: var(--b); }
+  .load-tile .face.back.b { background: var(--b); color: var(--on-b); }
   @keyframes load-flip {
     0%, 10%  { transform: rotateX(0deg); }
     30%, 55% { transform: rotateX(180deg); }

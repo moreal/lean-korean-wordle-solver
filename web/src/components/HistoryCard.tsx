@@ -14,7 +14,7 @@ export function HistoryCard(props: { game: Game }) {
       <div id="history">
         <For each={g().state.history}>
           {(h, idx) => (
-            <div class="hist-item" classList={{ "from-screenshot": !!h.screenshot }}>
+            <div class="hist-item" classList={{ edited: g().state.editedRow === idx() }}>
               <span class="w">{h.word ?? "?"}</span>
               <Show
                 when={h.screenshot}
@@ -32,7 +32,12 @@ export function HistoryCard(props: { game: Game }) {
                   <ScreenshotRow game={g()} entry={h} screenshot={screenshot()} row={idx()} />
                 )}
               </Show>
-              <button type="button" class="minor" onClick={() => void g().deleteHistory(idx())}>삭제</button>
+              <div class="hist-actions">
+                <Show when={!h.screenshot}>
+                  <button type="button" class="minor" onClick={() => g().editHistory(idx())}>고치기</button>
+                </Show>
+                <button type="button" class="minor" onClick={() => void g().deleteHistory(idx())}>삭제</button>
+              </div>
             </div>
           )}
         </For>

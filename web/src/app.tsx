@@ -7,8 +7,9 @@ import { LoadingOverlay } from "~/components/LoadingOverlay";
 import { ScreenshotCard } from "~/components/ScreenshotCard";
 import { SetupCard } from "~/components/SetupCard";
 import { SuggestionsCard } from "~/components/SuggestionsCard";
+import { UndoBar } from "~/components/UndoBar";
 import { bootLean } from "~/lib/lean";
-import { HELP_KEY, storageGet } from "~/lib/storage";
+import { HELP_KEY, loadGame, storageGet } from "~/lib/storage";
 import { createBootState } from "~/state/boot";
 import { createGame } from "~/state/game";
 
@@ -25,6 +26,8 @@ export default function App() {
       const { note } = await bootLean({ phase: boot.setPhase, progress: boot.setProgress });
       boot.setBooted(true); // 시작 버튼 활성 + main 의 inert/aria-busy 해제
       boot.setNote(note);
+      const savedGame = loadGame();
+      if (savedGame) await game.restore(savedGame);
       window.__kwordleBooted = true;
       boot.setFading(true);
       await new Promise<void>((resolve) => {
@@ -78,6 +81,7 @@ export default function App() {
         </footer>
       </main>
 
+      <UndoBar game={game} />
       <HelpDialog open={helpOpen} onClose={() => { setHelpOpen(false); helpOpenBtn?.focus(); }} />
     </>
   );
