@@ -1,11 +1,10 @@
-import { batch, createSignal } from "solid-js";
+import { batch, createMemo, createSignal } from "solid-js";
 import { createStore, produce, unwrap } from "solid-js/store";
 import { api, nextPaint } from "~/lib/lean";
 import type { ScreenshotBoard } from "~/lib/screenshot/load-screenshot";
 import { saveGame } from "~/lib/storage";
 import { CYCLE } from "~/lib/types";
 import type { DecomposeRes, FindWordRes, HistoryEntry, Mark, SavedGame, Suggestion, SuggestRes } from "~/lib/types";
-import { hasTouchKeyboard, reveal } from "~/lib/viewport";
 
 const MAX_SUGGESTIONS = 100;
 
@@ -18,6 +17,8 @@ export interface Undo {
   message: string;
   game: SavedGame;
 }
+
+export type Phase = "setup" | "word" | "mark" | "done";
 
 const isAllStrikes = (entry: HistoryEntry) => [...entry.pattern].every((mark) => mark === "s");
 
@@ -54,25 +55,17 @@ export function createGame() {
   const [busy, setBusy] = createSignal(false);
   const [undo, setUndo] = createSignal<Undo | null>(null);
 
-  let wordInputEl: HTMLInputElement | undefined;
-
   // 파생 가시성 — 원본의 show(...) 호출 지점들과 일치한다
   const patternVisible = () => state.jamo !== "";
+  const phase = createMemo((): Phase => {
+    if (!state.started) return "setup";
+    if (patternVisible()) return "mark";
+    return state.win && state.editedRow === null ? "done" : "word";
+  });
   const winningEntry = () => (state.win ? state.history.find(isAllStrikes) : undefined);
   const prefillHintVisible = () => patternVisible() && state.prefilled.some(Boolean);
 
   const snapshot = (): SavedGame => structuredClone({ n: state.n, k: state.k, history: unwrap(state.history) });
-
-  function focusWordInput() {
-    if (hasTouchKeyboard()) reveal(document.getElementById(state.history.length > 0 ? "hist-card" : "game"), "start");
-    else wordInputEl?.focus();
-  }
-
-  function focusTiles() {
-    const guessCard = document.getElementById("guess-card");
-    guessCard?.querySelector<HTMLButtonElement>(".tile")?.focus({ preventScroll: true });
-    reveal(guessCard);
-  }
 
   function clearGuess() {
     setState({ word: "", jamo: "", marks: [], prefilled: [] });
@@ -145,7 +138,7 @@ export function createGame() {
         setSuggMsg({
           text: state.history.length === 0
             ? `사전에 ${state.n}자모 단어가 없습니다. 「새 게임」을 눌러 자모 개수를 다시 정하세요.`
-            : "조건에 맞는 단어가 없습니다. 기록의 색이 게임과 같은지 확인하고, 다른 줄은 고치거나 삭제하세요. 모두 같다면 정답이 사전에 없는 단어입니다.",
+            : "조건에 맞는 단어가 없습니다. 기록의 색이 게임과 같은지 확인하고, 다른 줄은 「고치기」로 바로잡으세요. 모두 같다면 정답이 사전에 없는 단어입니다.",
           error: true,
         });
       }
@@ -179,7 +172,6 @@ export function createGame() {
       prefilled,
       marks: prefilled.map((p) => (p ? "s" : "o") as Mark),
     });
-    focusTiles();
   }
 
   function beginGame({ n, k, history }: SavedGame) {
@@ -216,7 +208,6 @@ export function createGame() {
     }
     beginGame({ n, k, history: [] });
     await updateSuggestions();
-    focusWordInput();
   }
 
   async function restore(game: SavedGame) {
@@ -341,8 +332,6 @@ export function createGame() {
       clearGuess();
     });
     await updateSuggestions();
-    if (state.win) reveal(document.getElementById("hist-card"), "start");
-    else focusWordInput();
   }
 
   async function deleteHistory(idx: number) {
@@ -367,7 +356,10 @@ export function createGame() {
         prefilled: [...jamo].map(() => false),
       });
     });
-    focusTiles();
+  }
+
+  function returnToWord() {
+    clearGuess();
   }
 
   function cancelEdit() {
@@ -381,7 +373,6 @@ export function createGame() {
   }
 
   async function pickSuggestion(word: string) {
-    cancelEdit();
     setWordInput(word);
     await decomposeWord();
   }
@@ -393,11 +384,10 @@ export function createGame() {
     wordInput, onWordInput,
     setupMsg, guessMsg, suggMsg,
     suggestions, totalText, suggHint, busy,
-    patternVisible, prefillHintVisible, winningEntry,
+    phase, prefillHintVisible, winningEntry,
     undo, applyUndo, dismissUndo: () => setUndo(null),
-    registerWordInput: (el: HTMLInputElement) => { wordInputEl = el; },
     hasDoubtfulTile,
-    start, restore, startFromScreenshot, correctTile, reset, decomposeWord, cycleMark, commit, deleteHistory, editHistory, cancelEdit, pickSuggestion,
+    start, restore, startFromScreenshot, correctTile, reset, decomposeWord, cycleMark, commit, deleteHistory, editHistory, returnToWord, cancelEdit, pickSuggestion,
   };
 }
 

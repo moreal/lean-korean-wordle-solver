@@ -36,12 +36,20 @@ main { max-width: 40rem; margin: 0 auto; display: flex; flex-direction: column; 
 .page-head::before { content: ""; width: 2.5rem; flex: none; }   /* h1 중앙 정렬 보정 */
 .page-head h1 { flex: 1; margin: 0; font-size: 1.35rem; line-height: 1.35; text-align: center; }
 
+.steps { display: flex; gap: .4rem; list-style: none; margin: 0; padding: 0; }
+.steps li {
+  flex: 1; padding-top: .45rem; border-top: .25rem solid var(--border);
+  font-size: .8rem; line-height: 1.4; text-align: center; color: var(--muted);
+}
+.steps li[aria-current="step"] { border-color: var(--accent); color: var(--text); font-weight: 700; }
+
 /* ── 카드 · 폼 기본기 ─────────────────────────────────────────────── */
 .card {
   background: var(--card); border: 1px solid var(--border); border-radius: .6rem;
   padding: 1.25rem 1.2rem;
 }
-.card h2 { font-size: .95rem; margin: 0; }
+.card h2 { font-size: 1.05rem; margin: 0; }
+.card h3 { font-size: .95rem; margin-bottom: 0; }
 /* 카드(및 .stack 래퍼) 안 형제 요소 사이의 공용 세로 리듬. 개별 margin 대신 이 규칙 하나로
    통일해 요소가 늘어나도 간격이 어긋나지 않게 한다. */
 .card > * + *, .stack > * + *, .screenshot-row > * + *, .tile-editor > * + * { margin-top: .85rem; }
@@ -110,17 +118,16 @@ ul.sugg .w { font-weight: 700; font-size: 1.05rem; }
 ul.sugg .j { letter-spacing: .15em; }
 ul.sugg .sc { color: var(--muted); font-size: .85rem; }
 ul.sugg .sc { margin-left: auto; }
-#sugg-card.busy ul.sugg { opacity: .5; }
+#word-card.busy ul.sugg { opacity: .5; }
 
 /* ── 기록 ──────────────────────────────────────────────────────────── */
 .hist-item { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem; padding: .6rem 0; }
 .hist-item + .hist-item { border-top: 1px solid var(--border); }
 .hist-item:first-child { padding-top: 0; }
 .hist-item:last-child { padding-bottom: 0; }
-.hist-item .w { font-weight: 700; min-width: 4.5rem; }
+.hist-item .w { font-weight: 700; min-width: 3.5rem; }
 .hist-item.edited { box-shadow: -.6rem 0 0 var(--card), -.75rem 0 0 var(--accent); }
-.hist-actions { display: flex; gap: .4rem; margin-left: auto; }
-.hist-actions button { padding-inline: .75rem; }
+.hist-item > button { margin-left: auto; padding-inline: .75rem; }
 .screenshot-row { order: 1; flex-basis: 100%; }
 .screenshot-board { display: grid; gap: .35rem; max-width: calc(var(--columns) * (var(--tile) + .35rem)); }
 .screenshot-board img { display: block; width: 100%; border-radius: .3rem; }
@@ -137,7 +144,10 @@ ul.sugg .sc { margin-left: auto; }
 .tile-editor .tile[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
 .total { font-size: .85rem; color: var(--muted); }
 
-#game { display: flex; flex-direction: column; gap: 1.15rem; }
+.game-actions, .edit-actions { padding-top: .85rem; border-top: 1px solid var(--border); }
+.game-actions .hint { flex: 1; }
+
+#phase { display: flex; flex-direction: column; gap: 1.15rem; }
 footer.about {
   margin-top: .35rem; padding-top: 1.1rem; border-top: 1px solid var(--border);
   font-size: .8rem; line-height: 1.75; color: var(--muted); text-align: center;
@@ -159,6 +169,7 @@ footer.about a { color: inherit; }
 
 /* ── 포커스 표시 ───────────────────────────────────────────────────── */
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h2:focus { outline: none; }
 .tile:focus-visible { outline-offset: 1px; }
 
 /* ── 도움말 다이얼로그 ─────────────────────────────────────────────── */
@@ -206,9 +217,6 @@ html.modal-open { overflow: hidden; }
 }
 
 /* ── 좁은 화면 ─────────────────────────────────────────────────────── */
-@media (max-width: 30rem) {
-  .hist-item > .tiles { order: 1; flex-basis: 100%; }
-}
 @media (max-width: 26rem) {
   body { padding: 1.5rem .85rem 3.5rem; }
   .card { padding: 1.05rem 1rem; }

@@ -1,21 +1,33 @@
 import "./app.css";
-import { createSignal, onMount } from "solid-js";
-import { GuessCard } from "~/components/GuessCard";
+import { createEffect, createSignal, Match, on, onCleanup, onMount, Switch } from "solid-js";
 import { HelpDialog } from "~/components/HelpDialog";
 import { HistoryCard } from "~/components/HistoryCard";
 import { LoadingOverlay } from "~/components/LoadingOverlay";
+import { MarkCard } from "~/components/MarkCard";
+import { ResultCard } from "~/components/ResultCard";
 import { ScreenshotCard } from "~/components/ScreenshotCard";
 import { SetupCard } from "~/components/SetupCard";
-import { SuggestionsCard } from "~/components/SuggestionsCard";
+import { StepBar } from "~/components/StepBar";
 import { UndoBar } from "~/components/UndoBar";
+import { WordCard } from "~/components/WordCard";
 import { bootLean } from "~/lib/lean";
 import { HELP_KEY, loadGame, storageGet } from "~/lib/storage";
+import { hasTouchKeyboard } from "~/lib/viewport";
 import { createBootState } from "~/state/boot";
 import { createGame } from "~/state/game";
+import type { Phase } from "~/state/game";
+import { createScreenshotImport } from "~/state/screenshot-import";
+
+function focusTarget(phase: Phase): string {
+  if (phase === "mark") return "#pattern-tiles .tile";
+  if (phase === "word" && !hasTouchKeyboard()) return "#word";
+  return "#phase h2[tabindex]";
+}
 
 export default function App() {
   const boot = createBootState();
   const game = createGame();
+  const screenshots = createScreenshotImport(game, boot.booted);
   const [helpOpen, setHelpOpen] = createSignal(false);
 
   let overlayEl: HTMLDivElement | undefined;
@@ -47,6 +59,19 @@ export default function App() {
 
   onMount(() => { void runBoot(); });
 
+  createEffect(on(game.phase, (phase) => {
+    window.scrollTo(0, 0);
+    document.querySelector<HTMLElement>(focusTarget(phase))?.focus({ preventScroll: true });
+    const canReuseEntry = history.state?.isPhaseEntry === true;
+    if (phase === "mark" && !canReuseEntry) history.pushState({ isPhaseEntry: true }, "");
+  }, { defer: true }));
+
+  onMount(() => {
+    const leaveMarkPhase = () => { if (game.phase() === "mark") game.returnToWord(); };
+    window.addEventListener("popstate", leaveMarkPhase);
+    onCleanup(() => window.removeEventListener("popstate", leaveMarkPhase));
+  });
+
   return (
     <>
       <LoadingOverlay boot={boot} ref={(el) => (overlayEl = el)} />
@@ -65,13 +90,27 @@ export default function App() {
           >?</button>
         </header>
 
-        <ScreenshotCard game={game} booted={boot.booted} />
-        <SetupCard game={game} booted={boot.booted} />
+        <StepBar phase={game.phase()} />
 
-        <div id="game" hidden={!game.state.started}>
-          <GuessCard game={game} />
-          <HistoryCard game={game} />
-          <SuggestionsCard game={game} />
+        <div id="phase">
+          <Switch>
+            <Match when={game.phase() === "setup"}>
+              <ScreenshotCard screenshots={screenshots} />
+              <SetupCard game={game} booted={boot.booted} />
+            </Match>
+            <Match when={game.phase() === "word"}>
+              <HistoryCard game={game} />
+              <WordCard game={game} screenshots={screenshots} />
+            </Match>
+            <Match when={game.phase() === "mark"}>
+              <MarkCard game={game} />
+              <HistoryCard game={game} />
+            </Match>
+            <Match when={game.phase() === "done"}>
+              <ResultCard game={game} />
+              <HistoryCard game={game} />
+            </Match>
+          </Switch>
         </div>
 
         <footer class="about">

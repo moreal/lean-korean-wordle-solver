@@ -32,12 +32,12 @@ export function HistoryCard(props: { game: Game }) {
                   <ScreenshotRow game={g()} entry={h} screenshot={screenshot()} row={idx()} />
                 )}
               </Show>
-              <div class="hist-actions">
-                <Show when={!h.screenshot}>
-                  <button type="button" class="minor" onClick={() => g().editHistory(idx())}>고치기</button>
-                </Show>
+              <Show
+                when={h.screenshot}
+                fallback={<button type="button" class="minor" onClick={() => g().editHistory(idx())}>고치기</button>}
+              >
                 <button type="button" class="minor" onClick={() => void g().deleteHistory(idx())}>삭제</button>
-              </div>
+              </Show>
             </div>
           )}
         </For>
